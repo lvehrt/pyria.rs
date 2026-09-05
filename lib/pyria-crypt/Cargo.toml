@@ -1,0 +1,20 @@
+[package]
+name = "pyria-crypt"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+
+# general
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# cryptography
+sha2.workspace = true
+zeroize.workspace = true
+fido2-rs.workspace = true
+argon2.workspace = true
+hkdf.workspace = true
+tss-esapi.workspace = true

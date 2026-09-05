@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+
+members = [
+  "./lib/*",
+  "./bin/*"
+]
+
+[workspace.dependencies]
+
+pyria-crypt = { path = "./lib/pyria-crypt" }
+pyria-disk = { path = "./lib/pyria-disk" }
+pyria-luks = { path = "./lib/pyria-luks" }
+pyria-nix = { path = "./lib/pyria-nix" }
+pyria-ui = { path = "./lib/pyria-ui" }
+
+# general
+anyhow = { version = "1.0.102" }
+either = { version = "1.15.0" }
+libc = { version = "0.2.186" }
+nix = { version = "0.31.2", features = ["user"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.149" }
+tempfile = { version = "3.27.0" }
+thiserror = { version = "2.0.18" }
+tokio = { version = "1.52.1", features = ["full"] }
+
+# executable / interactive
+clap = { version = "4.6.1", features = ["derive"] }
+dialoguer = { version = "0.12.0" }
+indicatif = { version = "0.18.4" }
+rand = { version = "0.10.1"}
+
+# cryptography / luks
+argon2 = { version = "0.5.3" }
+chacha20 = { version = "0.10.0", features = ["rng", "zeroize"] }
+fido2-rs = { version = "0.5.0"}
+hkdf = { version = "0.13.0" }
+libcryptsetup-rs = { version = "0.15.1", features = ["mutex"] }
+tss-esapi = { version = "7.7.0" }
+zerocopy = { version = "0.8.48" }
+zeroize = { version = "1.8.2" }
+sha2 = { version = "0.11.0" }
+sharks = { version = "0.5.0" }
+
+# disk partitioning / stuffs
