@@ -245,6 +245,16 @@ mod tpm2_hw {
     Ok(())
   }
 
+  #[test]
+  #[ignore = "requires a TPM (set TPM2TOOLS_TCTI, e.g. to a swtpm socket)"]
+  fn foreign_primary_is_rejected() -> Result<()> {
+    let (_, mut blob) = Tpm2Crypt::enroll(DEFAULT_PCR_SLOTS)?;
+    assert!(blob.primary_name.is_some(), "enroll must pin the primary");
+    blob.primary_name.as_mut().unwrap()[4] ^= 0xFF;
+    assert!(Tpm2Crypt::open(&blob).is_err(), "a different primary must be refused");
+    Ok(())
+  }
+
   /// Cross-validates the pure-software policy math in [crate::pcr] against
   /// what the TPM itself computes in a trial session at enrollment.
   #[test]
