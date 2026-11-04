@@ -3,4 +3,12 @@ name = "pyria-sudo"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "pyria-sudo"
+path = "src/main.rs"
+
+[lib]
+name = "pyria_sudo"
+path = "src/lib.rs"
+
 [dependencies]

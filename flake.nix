@@ -15,7 +15,9 @@
     {
       packages = forAllSystems (pkgs: rec {
         workspace = pkgs.callPackage ./nix/workspace.nix { };
-        default = workspace;
+        pyria = pkgs.callPackage ./bin/pyria/package.nix { inherit workspace; };
+        pyria-sudo = pkgs.callPackage ./bin/pyria-sudo/package.nix { inherit workspace; };
+        default = pyria;
       });
 
       checks = forAllSystems (
@@ -46,6 +48,12 @@
           '';
           # the #[ignore]d TPM2 tests against a throwaway swtpm
           tpm2 = pkgs.callPackage ./nix/tests/tpm2.nix { inherit workspace; };
+        }
+        // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
+          # root on LUKS2 unlocked by stock systemd-cryptsetup via the pyria token
+          luks-initrd = pkgs.testers.runNixOSTest (import ./nix/tests/luks-initrd.nix { inherit self; });
+          # pyria-sudo against real run0 + polkit
+          sudo = pkgs.testers.runNixOSTest (import ./nix/tests/sudo.nix { inherit self; });
         }
       );
 
