@@ -34,7 +34,7 @@ impl Key {
           let salt = pop(&mut stack)?;
           let mut result = Zeroizing::new([0u8; 32]);
           let hkdf = Hkdf::<Sha256>::new(Some(salt.as_ref()), data.as_ref());
-          hkdf.expand(&[], &mut *result)?;
+          hkdf.expand(&[], result.as_mut_slice())?;
           stack.push(vectorize_slice(result));
         }
         Unseal { device } => {
@@ -45,7 +45,7 @@ impl Key {
           let data = pop(&mut stack)?;
           let salt = pop(&mut stack)?;
           let size = params.output_len().unwrap_or(32);
-          let argon = argon2::Argon2::new(style.clone(), version.clone(), params.clone());
+          let argon = argon2::Argon2::new(*style, *version, params.clone());
           let mut result = Zeroizing::new(vec![0u8; size]);
           argon.hash_password_into(data.as_ref(), salt.as_ref(), result.as_mut_slice()).map_err(|e| anyhow::anyhow!(e))?;
           stack.push(result);
@@ -57,11 +57,11 @@ impl Key {
 
           if *desired_size > 32 {
             let hkdf = Hkdf::<Sha512>::new(Some(salt.as_ref()), data.as_ref());
-            hkdf.expand(&[], &mut *result)?;
+            hkdf.expand(&[], &mut result)?;
             stack.push(result);
           } else {
             let hkdf =  Hkdf::<Sha256>::new(Some(salt.as_ref()), data.as_ref());
-            hkdf.expand(&[], &mut *result)?;
+            hkdf.expand(&[], &mut result)?;
             stack.push(result);
           }
         }

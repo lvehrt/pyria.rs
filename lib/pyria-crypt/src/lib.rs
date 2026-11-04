@@ -1,4 +1,4 @@
-///! `pyria-crypt`, A cryptography library for the pyria project.
+//! `pyria-crypt`, A cryptography library for the pyria project.
 
 pub mod error;
 pub mod hw;
