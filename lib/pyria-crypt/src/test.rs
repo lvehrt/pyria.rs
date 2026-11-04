@@ -208,6 +208,24 @@ mod pipeline {
   }
 }
 
+/// The FIDO2 side that can be checked without an authenticator.
+mod fido2_salt {
+  use crate::hw::fido2::hmac_salt;
+
+  #[test]
+  fn salt_depends_on_input() {
+    assert_ne!(hmac_salt(b"a"), hmac_salt(b"b"));
+    assert_eq!(hmac_salt(b"a"), hmac_salt(b"a"));
+  }
+
+  #[test]
+  fn salt_is_domain_separated() {
+    use sha2::{Digest as _, Sha256};
+    let plain: [u8; 32] = Sha256::digest(b"a").into();
+    assert_ne!(hmac_salt(b"a"), plain, "salt must not be a bare SHA256 of the input");
+  }
+}
+
 /// Hardware-gated TPM2 tests. These need a real (or software) TPM:
 ///
 /// ```sh

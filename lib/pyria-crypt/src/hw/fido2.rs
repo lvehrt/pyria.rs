@@ -54,28 +54,40 @@ impl Fido2Crypt {
   }
 }
 
+/// Domain separator for the hmac-secret salt, so the same credential used
+/// by another tool (or another pyria purpose) never yields the same output.
+pub const FIDO2_HMAC_SALT_DOMAIN: &[u8] = b"pyria:fido2:hmac-salt:v1\0";
+
+/// The 32-byte hmac-secret salt for `data`. The authenticator computes
+/// `HMAC-SHA256(CredRandom, salt)`, so this is what makes the output depend
+/// on the input at all.
+pub fn hmac_salt(data: &[u8]) -> [u8; 32] {
+  let mut digest = Sha256::new();
+  digest.update(FIDO2_HMAC_SALT_DOMAIN);
+  digest.update(data);
+  digest.finalize().into()
+}
+
 impl HwHmac for Fido2Crypt {
   fn hmac(&self, data: Zeroizing<Vec<u8>>) -> Result<Zeroizing<[u8; 32]>> {
     let mut request = assert_request(&self.fido2_data)?;
-    let hmac_data = {
-      let mut digest = Sha256::new();
-      digest.update(data);
-      let arr = digest.finalize();
-      let mut res = [0u8; 32];
-      res.clone_from_slice(arr.as_slice());
-      res
-    };
-    request.set_client_data_hash(hmac_data)?;
+    let salt = Zeroizing::new(hmac_salt(&data));
+    request
+      .set_hmac_salt(salt.as_slice())
+      .map_err(|e| anyhow!("set hmac salt: {e}"))?;
     let assertion = self.device.get_assertion(request, self.pin.as_deref())?;
     for assertion in assertion.iter() {
+      // one 32-byte salt in, exactly one 32-byte output back
       let hmac_secret = assertion.hmac_secret();
-      if hmac_secret.len() < 32 {
+      if hmac_secret.len() != 32 {
         continue;
       }
-      let mut res = [0u8; 32];
-      res.clone_from_slice(hmac_secret);
-      return Ok(Zeroizing::new(res))
+      let mut res = Zeroizing::new([0u8; 32]);
+      res.copy_from_slice(hmac_secret);
+      return Ok(res);
     }
-    return Err(anyhow!(PyriaCryptError::HardwareFailed { reason: String::from("FIDO2 device returned no valid assertions for HMAC.") }))
+    Err(anyhow!(PyriaCryptError::HardwareFailed {
+      reason: String::from("FIDO2 device returned no valid assertions for HMAC.")
+    }))
   }
 }
