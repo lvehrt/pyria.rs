@@ -43,6 +43,8 @@
               | xargs -0 rustfmt --check --edition 2024 --config-path ${./rustfmt.toml}
             touch $out
           '';
+          # the #[ignore]d TPM2 tests against a throwaway swtpm
+          tpm2 = pkgs.callPackage ./nix/tests/tpm2.nix { inherit workspace; };
         }
       );
 
