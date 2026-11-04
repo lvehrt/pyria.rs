@@ -14,8 +14,7 @@ pub trait HwSeal {
   fn unseal(&self, data: Zeroizing<Vec<u8>>) -> Result<Zeroizing<Vec<u8>>>;
 }
 
-
-impl <T: HwHmac> HwHmac for std::sync::Mutex<T> {
+impl<T: HwHmac> HwHmac for std::sync::Mutex<T> {
   fn hmac(&self, data: Zeroizing<Vec<u8>>) -> Result<Zeroizing<[u8; 32]>> {
     let lock = self.lock();
     let guard = {
@@ -31,7 +30,7 @@ impl <T: HwHmac> HwHmac for std::sync::Mutex<T> {
   }
 }
 
-impl <T: HwSeal> HwSeal for std::sync::Mutex<T> {
+impl<T: HwSeal> HwSeal for std::sync::Mutex<T> {
   fn seal(&self, data: Zeroizing<Vec<u8>>) -> Result<Zeroizing<Vec<u8>>> {
     let lock = self.lock();
     let guard = {

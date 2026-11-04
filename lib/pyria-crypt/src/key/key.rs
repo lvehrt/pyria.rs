@@ -6,14 +6,16 @@ use hkdf::Hkdf;
 use sha2::{Sha256, Sha512};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{error::PyriaCryptError, hw::crypto::{HwHmac, HwSeal}, key::KeyDerivationStage};
-
+use crate::{
+  error::PyriaCryptError,
+  hw::crypto::{HwHmac, HwSeal},
+  key::KeyDerivationStage,
+};
 
 pub struct Key {
-  pub(crate) stages: Vec<KeyDerivationStage>
+  pub(crate) stages: Vec<KeyDerivationStage>,
 }
 impl Key {
-
   pub fn builder() -> KeyBuilder {
     KeyBuilder::new()
   }
@@ -41,13 +43,19 @@ impl Key {
           let blob = pop(&mut stack)?;
           stack.push(device.unseal(blob)?);
         }
-        ArgonKDF { style, params, version } => {
+        ArgonKDF {
+          style,
+          params,
+          version,
+        } => {
           let data = pop(&mut stack)?;
           let salt = pop(&mut stack)?;
           let size = params.output_len().unwrap_or(32);
           let argon = argon2::Argon2::new(*style, *version, params.clone());
           let mut result = Zeroizing::new(vec![0u8; size]);
-          argon.hash_password_into(data.as_ref(), salt.as_ref(), result.as_mut_slice()).map_err(|e| anyhow::anyhow!(e))?;
+          argon
+            .hash_password_into(data.as_ref(), salt.as_ref(), result.as_mut_slice())
+            .map_err(|e| anyhow::anyhow!(e))?;
           stack.push(result);
         }
         HkdfExpand { desired_size } => {
@@ -60,7 +68,7 @@ impl Key {
             hkdf.expand(&[], &mut result)?;
             stack.push(result);
           } else {
-            let hkdf =  Hkdf::<Sha256>::new(Some(salt.as_ref()), data.as_ref());
+            let hkdf = Hkdf::<Sha256>::new(Some(salt.as_ref()), data.as_ref());
             hkdf.expand(&[], &mut result)?;
             stack.push(result);
           }
@@ -78,7 +86,10 @@ impl Key {
     // instead of returning whatever happened to end up on top
     if !stack.is_empty() {
       return Err(anyhow::anyhow!(PyriaCryptError::KeyDerivationFailed {
-        reason: format!("{} unused value(s) left on the stack after derivation", stack.len()),
+        reason: format!(
+          "{} unused value(s) left on the stack after derivation",
+          stack.len()
+        ),
       }));
     }
     Ok(key)
@@ -91,13 +102,19 @@ impl Key {
 fn pop<T>(stack: &mut Vec<T>) -> anyhow::Result<T> {
   match stack.pop() {
     Some(it) => Ok(it),
-    None => Err(anyhow::anyhow!(PyriaCryptError::KeyDerivationFailed { reason: String::from("Stack was empty when a value was expected.") }))
+    None => Err(anyhow::anyhow!(PyriaCryptError::KeyDerivationFailed {
+      reason: String::from("Stack was empty when a value was expected.")
+    })),
   }
 }
-fn vectorize_slice<T: Zeroize + Clone, const S: usize>(input: Zeroizing<[T; S]>) -> Zeroizing<Vec<T>> {
+fn vectorize_slice<T: Zeroize + Clone, const S: usize>(
+  input: Zeroizing<[T; S]>,
+) -> Zeroizing<Vec<T>> {
   Zeroizing::new(input.to_vec())
 }
-fn size_vector<T: Zeroize + Copy + Default, const S: usize>(input: Zeroizing<Vec<T>>) -> anyhow::Result<Zeroizing<[T; S]>> {
+fn size_vector<T: Zeroize + Copy + Default, const S: usize>(
+  input: Zeroizing<Vec<T>>,
+) -> anyhow::Result<Zeroizing<[T; S]>> {
   if input.len() != S {
     return Err(anyhow::anyhow!(PyriaCryptError::KeyDerivationFailed {
       reason: format!("derived {} bytes, expected {S}", input.len()),
@@ -110,35 +127,52 @@ fn size_vector<T: Zeroize + Copy + Default, const S: usize>(input: Zeroizing<Vec
 }
 
 pub struct KeyBuilder {
-  stages: Vec<KeyDerivationStage>
+  stages: Vec<KeyDerivationStage>,
 }
 impl KeyBuilder {
   pub fn new() -> Self {
-    Self {
-      stages: vec![]
-    }
+    Self { stages: vec![] }
   }
   pub fn build(self) -> Key {
-    Key { stages: self.stages }
+    Key {
+      stages: self.stages,
+    }
   }
   pub fn then_hmac_using(mut self, hardware: Option<Arc<dyn HwHmac>>) -> Self {
-    self.stages.push(KeyDerivationStage::Hmac { device: hardware });
+    self
+      .stages
+      .push(KeyDerivationStage::Hmac { device: hardware });
     self
   }
   pub fn then_unseal_using(mut self, hardware: Arc<dyn HwSeal>) -> Self {
-    self.stages.push(KeyDerivationStage::Unseal { device: hardware.clone() });
+    self.stages.push(KeyDerivationStage::Unseal {
+      device: hardware.clone(),
+    });
     self
   }
   pub fn with_data(mut self, data: Zeroizing<Vec<u8>>) -> Self {
     self.stages.push(KeyDerivationStage::StackPush { data });
     self
   }
-  pub fn then_argon2id(mut self, m_cost: u32, t_cost: u32, p_cost: u32, output_len: Option<usize>) -> anyhow::Result<Self> {
-    self.stages.push(KeyDerivationStage::ArgonKDF { style: argon2::Algorithm::Argon2id, version: argon2::Version::V0x13, params: Params::new(m_cost, t_cost, p_cost, output_len).map_err(|e| anyhow!("argon2 error: {}", e))? });
+  pub fn then_argon2id(
+    mut self,
+    m_cost: u32,
+    t_cost: u32,
+    p_cost: u32,
+    output_len: Option<usize>,
+  ) -> anyhow::Result<Self> {
+    self.stages.push(KeyDerivationStage::ArgonKDF {
+      style: argon2::Algorithm::Argon2id,
+      version: argon2::Version::V0x13,
+      params: Params::new(m_cost, t_cost, p_cost, output_len)
+        .map_err(|e| anyhow!("argon2 error: {}", e))?,
+    });
     Ok(self)
   }
   pub fn then_expand(mut self, desired_size: usize) -> Self {
-    self.stages.push(KeyDerivationStage::HkdfExpand { desired_size });
+    self
+      .stages
+      .push(KeyDerivationStage::HkdfExpand { desired_size });
     self
   }
   pub fn then(mut self, stage: KeyDerivationStage) -> Self {

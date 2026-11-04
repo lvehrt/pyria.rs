@@ -4,5 +4,5 @@ pub enum PyriaCryptError {
   #[error("Hardware Failed: {reason}")]
   HardwareFailed { reason: String },
   #[error("Key Derivation Failed: {reason}")]
-  KeyDerivationFailed { reason: String }
+  KeyDerivationFailed { reason: String },
 }

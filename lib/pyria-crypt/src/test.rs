@@ -13,16 +13,31 @@ fn z(data: &[u8]) -> Zeroizing<Vec<u8>> {
 }
 
 /// Known-answer tests for the software PCR / policy digest math. Expected
-/// values were generated with a python implementation of the TPM 2.0 spec 
+/// values were generated with a python implementation of the TPM 2.0 spec
 /// formulas
 mod pcr_math {
   use super::*;
 
-  const MEASURE_PYRIA: [u8; 32] = [0x75, 0xF6, 0x0F, 0x90, 0xFA, 0xB2, 0x34, 0x57, 0x8B, 0x0B, 0x93, 0xC2, 0xB5, 0x17, 0xDC, 0xFC, 0x9E, 0xD7, 0x84, 0x7A, 0xE4, 0x79, 0x60, 0xB2, 0xBA, 0xAC, 0xEE, 0x79, 0xDC, 0x8C, 0xB8, 0xB1];
-  const PREDICT_ABC: [u8; 32] = [0x20, 0x2B, 0xAA, 0xB0, 0xD9, 0xEF, 0x58, 0x20, 0xD6, 0xD9, 0xC8, 0xD8, 0x2F, 0xB5, 0xC7, 0xA1, 0x8B, 0xB9, 0xFA, 0x43, 0x6D, 0x42, 0xBC, 0x09, 0x61, 0xED, 0x55, 0xC3, 0xF3, 0xF3, 0x6B, 0x17];
-  const COMPOSITE: [u8; 32] = [0x11, 0x91, 0x4C, 0x19, 0xA2, 0x8A, 0x98, 0xC5, 0x7D, 0x12, 0xF3, 0xCC, 0xE6, 0xC3, 0x2B, 0x79, 0x44, 0x78, 0x4F, 0x4B, 0x47, 0x81, 0xA7, 0x06, 0xC2, 0x4E, 0xB1, 0xDC, 0x28, 0x4E, 0x28, 0x56];
-  const POLICY_PCR: [u8; 32] = [0x64, 0xF2, 0x3B, 0x3D, 0x8F, 0x8E, 0xA8, 0x1D, 0x5F, 0x7D, 0x79, 0x2E, 0x17, 0x65, 0x47, 0xF8, 0x7D, 0xC2, 0xA4, 0xFA, 0x1C, 0x42, 0xB4, 0xDE, 0x87, 0xB5, 0x35, 0x9B, 0xD8, 0x69, 0xD3, 0x9C];
-  const POLICY_AUTHORIZE: [u8; 32] = [0x32, 0x07, 0xB7, 0x1E, 0xA0, 0xD6, 0x8A, 0x22, 0xC1, 0x0C, 0x9F, 0x08, 0x29, 0xF5, 0x03, 0xD4, 0x8E, 0x19, 0x57, 0x2B, 0xC7, 0x63, 0x95, 0xF1, 0xB6, 0xD3, 0xF9, 0x77, 0xCD, 0x07, 0x05, 0xBB];
+  const MEASURE_PYRIA: [u8; 32] = [
+    0x75, 0xF6, 0x0F, 0x90, 0xFA, 0xB2, 0x34, 0x57, 0x8B, 0x0B, 0x93, 0xC2, 0xB5, 0x17, 0xDC, 0xFC,
+    0x9E, 0xD7, 0x84, 0x7A, 0xE4, 0x79, 0x60, 0xB2, 0xBA, 0xAC, 0xEE, 0x79, 0xDC, 0x8C, 0xB8, 0xB1,
+  ];
+  const PREDICT_ABC: [u8; 32] = [
+    0x20, 0x2B, 0xAA, 0xB0, 0xD9, 0xEF, 0x58, 0x20, 0xD6, 0xD9, 0xC8, 0xD8, 0x2F, 0xB5, 0xC7, 0xA1,
+    0x8B, 0xB9, 0xFA, 0x43, 0x6D, 0x42, 0xBC, 0x09, 0x61, 0xED, 0x55, 0xC3, 0xF3, 0xF3, 0x6B, 0x17,
+  ];
+  const COMPOSITE: [u8; 32] = [
+    0x11, 0x91, 0x4C, 0x19, 0xA2, 0x8A, 0x98, 0xC5, 0x7D, 0x12, 0xF3, 0xCC, 0xE6, 0xC3, 0x2B, 0x79,
+    0x44, 0x78, 0x4F, 0x4B, 0x47, 0x81, 0xA7, 0x06, 0xC2, 0x4E, 0xB1, 0xDC, 0x28, 0x4E, 0x28, 0x56,
+  ];
+  const POLICY_PCR: [u8; 32] = [
+    0x64, 0xF2, 0x3B, 0x3D, 0x8F, 0x8E, 0xA8, 0x1D, 0x5F, 0x7D, 0x79, 0x2E, 0x17, 0x65, 0x47, 0xF8,
+    0x7D, 0xC2, 0xA4, 0xFA, 0x1C, 0x42, 0xB4, 0xDE, 0x87, 0xB5, 0x35, 0x9B, 0xD8, 0x69, 0xD3, 0x9C,
+  ];
+  const POLICY_AUTHORIZE: [u8; 32] = [
+    0x32, 0x07, 0xB7, 0x1E, 0xA0, 0xD6, 0x8A, 0x22, 0xC1, 0x0C, 0x9F, 0x08, 0x29, 0xF5, 0x03, 0xD4,
+    0x8E, 0x19, 0x57, 0x2B, 0xC7, 0x63, 0x95, 0xF1, 0xB6, 0xD3, 0xF9, 0x77, 0xCD, 0x07, 0x05, 0xBB,
+  ];
 
   #[test]
   fn measure_from_reset() {
@@ -32,7 +47,11 @@ mod pcr_math {
   #[test]
   fn predict_chains_measurements_in_order() {
     assert_eq!(pcr::predict([b"a", b"b", b"c"]), PREDICT_ABC);
-    assert_ne!(pcr::predict([b"c", b"b", b"a"]), PREDICT_ABC, "order must matter");
+    assert_ne!(
+      pcr::predict([b"c", b"b", b"a"]),
+      PREDICT_ABC,
+      "order must matter"
+    );
   }
 
   #[test]
@@ -61,9 +80,15 @@ mod pcr_math {
     let one: [u8; 32] = Sha256::digest(b"one").into();
     let two: [u8; 32] = Sha256::digest(b"two").into();
     let composite = pcr::composite_digest(&[one, two]);
-    assert_eq!(pcr::policy_pcr(&pcr::PCR_INITIAL, &[7, 9, 11], &composite), POLICY_PCR);
+    assert_eq!(
+      pcr::policy_pcr(&pcr::PCR_INITIAL, &[7, 9, 11], &composite),
+      POLICY_PCR
+    );
     // slot order must not matter; it is sorted before marshalling
-    assert_eq!(pcr::policy_pcr(&pcr::PCR_INITIAL, &[11, 7, 9], &composite), POLICY_PCR);
+    assert_eq!(
+      pcr::policy_pcr(&pcr::PCR_INITIAL, &[11, 7, 9], &composite),
+      POLICY_PCR
+    );
   }
 
   #[test]
@@ -246,7 +271,11 @@ mod fido2_salt {
   fn salt_is_domain_separated() {
     use sha2::{Digest as _, Sha256};
     let plain: [u8; 32] = Sha256::digest(b"a").into();
-    assert_ne!(hmac_salt(b"a"), plain, "salt must not be a bare SHA256 of the input");
+    assert_ne!(
+      hmac_salt(b"a"),
+      plain,
+      "salt must not be a bare SHA256 of the input"
+    );
   }
 }
 
@@ -262,7 +291,7 @@ mod fido2_salt {
 mod tpm2_hw {
   use super::*;
   use crate::hw::crypto::HwSeal;
-  use crate::hw::tpm2::{Tpm2Crypt, DEFAULT_PCR_SLOTS};
+  use crate::hw::tpm2::{DEFAULT_PCR_SLOTS, Tpm2Crypt};
 
   #[test]
   #[ignore = "requires a TPM (set TPM2TOOLS_TCTI, e.g. to a swtpm socket)"]
@@ -283,7 +312,11 @@ mod tpm2_hw {
     let original = tpm.salt()?;
     drop(tpm);
     let reopened = Tpm2Crypt::open(&blob)?;
-    assert_eq!(original, reopened.salt()?, "blob must reconstruct the same key");
+    assert_eq!(
+      original,
+      reopened.salt()?,
+      "blob must reconstruct the same key"
+    );
     Ok(())
   }
 
@@ -293,7 +326,10 @@ mod tpm2_hw {
     let (_, mut blob) = Tpm2Crypt::enroll(DEFAULT_PCR_SLOTS)?;
     assert!(blob.primary_name.is_some(), "enroll must pin the primary");
     blob.primary_name.as_mut().unwrap()[4] ^= 0xFF;
-    assert!(Tpm2Crypt::open(&blob).is_err(), "a different primary must be refused");
+    assert!(
+      Tpm2Crypt::open(&blob).is_err(),
+      "a different primary must be refused"
+    );
     Ok(())
   }
 
@@ -315,7 +351,9 @@ mod tpm2_hw {
       .with_selection(HashingAlgorithm::Sha256, &[PcrSlot::Slot7, PcrSlot::Slot11])
       .build()?;
     let (_, _, digests) = ctx.pcr_read(selection)?;
-    let values: Vec<[u8; 32]> = digests.value().iter()
+    let values: Vec<[u8; 32]> = digests
+      .value()
+      .iter()
       .map(|d| {
         let mut v = [0u8; 32];
         v.copy_from_slice(d.as_slice());
@@ -330,7 +368,8 @@ mod tpm2_hw {
     let predicted = pcr::policy_pcr(&pcr::PCR_INITIAL, slots, &composite);
     let (_, blob) = Tpm2Crypt::enroll(slots)?;
     assert_eq!(
-      blob.policy_digest.as_slice(), predicted,
+      blob.policy_digest.as_slice(),
+      predicted,
       "software policy math must match the TPM's trial session",
     );
     Ok(())
@@ -361,17 +400,26 @@ mod tpm2_hw {
     let (tpm, _) = Tpm2Crypt::enroll(&[16])?;
     let secret = z(b"sealed against pcr 16");
     let sealed = tpm.seal(secret.clone())?;
-    assert!(tpm.salt().is_ok(), "policy must hold before the PCR changes");
+    assert!(
+      tpm.salt().is_ok(),
+      "policy must hold before the PCR changes"
+    );
     assert_eq!(tpm.unseal(sealed.clone())?, secret);
 
     let mut ctx = Context::new(TctiNameConf::from_environment_variable()?)?;
     let mut values = DigestValues::new();
-    values.set(HashingAlgorithm::Sha256, Digest::try_from(vec![0xFFu8; 32])?);
+    values.set(
+      HashingAlgorithm::Sha256,
+      Digest::try_from(vec![0xFFu8; 32])?,
+    );
     ctx.execute_with_nullauth_session(|ctx| ctx.pcr_extend(PcrHandle::Pcr16, values))?;
     drop(ctx);
 
     assert!(tpm.salt().is_err(), "HMAC must fail after the PCR changed");
-    assert!(tpm.unseal(sealed).is_err(), "unseal must fail after the PCR changed");
+    assert!(
+      tpm.unseal(sealed).is_err(),
+      "unseal must fail after the PCR changed"
+    );
     Ok(())
   }
 }

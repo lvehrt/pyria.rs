@@ -27,15 +27,14 @@ use tss_esapi::{
   },
   structures::{
     Digest, EccParameter, EccPoint, KeyedHashScheme, MaxBuffer, PcrSelectionList,
-    PcrSelectionListBuilder, PcrSlot, Private, Public, PublicBuilder,
-    PublicEccParametersBuilder, PublicKeyedHashParameters, SensitiveData,
-    SymmetricDefinition, SymmetricDefinitionObject,
+    PcrSelectionListBuilder, PcrSlot, Private, Public, PublicBuilder, PublicEccParametersBuilder,
+    PublicKeyedHashParameters, SensitiveData, SymmetricDefinition, SymmetricDefinitionObject,
   },
   traits::{Marshall, UnMarshall},
 };
 
-use crate::error::PyriaCryptError;
 use super::crypto::{HwHmac, HwSeal};
+use crate::error::PyriaCryptError;
 
 /// Seeds the deterministic primary key template. Fixed constant; changing it
 /// changes every derived key, so it must remain consistent across versions.
@@ -92,13 +91,31 @@ fn open_context() -> Result<Context> {
 fn pcr_slot(slot: u8) -> Result<PcrSlot> {
   use PcrSlot::*;
   Ok(match slot {
-    0 => Slot0, 1 => Slot1, 2 => Slot2, 3 => Slot3,
-    4 => Slot4, 5 => Slot5, 6 => Slot6, 7 => Slot7,
-    8 => Slot8, 9 => Slot9, 10 => Slot10, 11 => Slot11,
-    12 => Slot12, 13 => Slot13, 14 => Slot14, 15 => Slot15,
-    16 => Slot16, 17 => Slot17, 18 => Slot18, 19 => Slot19,
-    20 => Slot20, 21 => Slot21, 22 => Slot22, 23 => Slot23,
-    other => return Err(hw_err(format!("PCR slot {other} out of range")))
+    0 => Slot0,
+    1 => Slot1,
+    2 => Slot2,
+    3 => Slot3,
+    4 => Slot4,
+    5 => Slot5,
+    6 => Slot6,
+    7 => Slot7,
+    8 => Slot8,
+    9 => Slot9,
+    10 => Slot10,
+    11 => Slot11,
+    12 => Slot12,
+    13 => Slot13,
+    14 => Slot14,
+    15 => Slot15,
+    16 => Slot16,
+    17 => Slot17,
+    18 => Slot18,
+    19 => Slot19,
+    20 => Slot20,
+    21 => Slot21,
+    22 => Slot22,
+    23 => Slot23,
+    other => return Err(hw_err(format!("PCR slot {other} out of range"))),
   })
 }
 
@@ -106,7 +123,10 @@ fn pcr_selection(slots: &[u8]) -> Result<PcrSelectionList> {
   let mut sorted = slots.to_vec();
   sorted.sort_unstable();
   sorted.dedup();
-  let slots = sorted.iter().map(|s| pcr_slot(*s)).collect::<Result<Vec<_>>>()?;
+  let slots = sorted
+    .iter()
+    .map(|s| pcr_slot(*s))
+    .collect::<Result<Vec<_>>>()?;
   PcrSelectionListBuilder::new()
     .with_selection(HashingAlgorithm::Sha256, &slots)
     .build()
@@ -132,21 +152,25 @@ fn create_primary(ctx: &mut Context) -> Result<KeyHandle> {
       PublicEccParametersBuilder::new_restricted_decryption_key(
         SymmetricDefinitionObject::AES_128_CFB,
         EccCurve::NistP256,
-      ).build()?
+      )
+      .build()?,
     )
     .with_ecc_unique_identifier(EccPoint::new(
       EccParameter::try_from(unique.as_slice())?,
       EccParameter::default(),
     ))
     .build()?;
-  let primary = ctx.execute_with_nullauth_session(|ctx| {
-    ctx.create_primary(Hierarchy::Owner, public, None, None, None, None)
-  }).map_err(|e| hw_err(format!("TPM2 create_primary: {e}")))?;
+  let primary = ctx
+    .execute_with_nullauth_session(|ctx| {
+      ctx.create_primary(Hierarchy::Owner, public, None, None, None, None)
+    })
+    .map_err(|e| hw_err(format!("TPM2 create_primary: {e}")))?;
   Ok(primary.key_handle)
 }
 
 fn object_name(ctx: &mut Context, handle: KeyHandle) -> Result<Vec<u8>> {
-  ctx.tr_get_name(handle.into())
+  ctx
+    .tr_get_name(handle.into())
     .map(|name| name.value().to_vec())
     .map_err(|e| hw_err(format!("TPM2 tr_get_name: {e}")))
 }
@@ -170,14 +194,14 @@ fn checked_primary(ctx: &mut Context, expected: Option<&[u8]>) -> Result<KeyHand
 /// SHA256 of the current values of the selected PCRs, ascending slot order;
 /// the `pcrDigest` input of `TPM2_PolicyPCR`.
 fn read_pcr_composite(ctx: &mut Context, selection: &PcrSelectionList) -> Result<Digest> {
-  let (_, _, digests) = ctx.pcr_read(selection.clone())
+  let (_, _, digests) = ctx
+    .pcr_read(selection.clone())
     .map_err(|e| hw_err(format!("TPM2 pcr_read: {e}")))?;
   let mut hasher = Sha256::new();
   for digest in digests.value() {
     hasher.update(digest.as_slice());
   }
-  Digest::try_from(hasher.finalize().to_vec())
-    .map_err(|e| hw_err(format!("PCR composite: {e}")))
+  Digest::try_from(hasher.finalize().to_vec()).map_err(|e| hw_err(format!("PCR composite: {e}")))
 }
 
 /// Start a session salted with `salt_key` (pyria's storage primary). The
@@ -185,41 +209,60 @@ fn read_pcr_composite(ctx: &mut Context, selection: &PcrSelectionList) -> Result
 /// derive the session key, and the parameter encryption the session turns
 /// on actually hides the secrets crossing the bus. An unsalted, unbound
 /// session derives its key from the nonces alone, which are sent in clear.
-fn start_salted_session(ctx: &mut Context, session_type: SessionType, salt_key: KeyHandle) -> Result<AuthSession> {
-  let session = ctx.start_auth_session(
-    Some(salt_key), None, None,
-    session_type,
-    SymmetricDefinition::AES_128_CFB,
-    HashingAlgorithm::Sha256,
-  ).map_err(|e| hw_err(format!("TPM2 session: {e}")))?
+fn start_salted_session(
+  ctx: &mut Context,
+  session_type: SessionType,
+  salt_key: KeyHandle,
+) -> Result<AuthSession> {
+  let session = ctx
+    .start_auth_session(
+      Some(salt_key),
+      None,
+      None,
+      session_type,
+      SymmetricDefinition::AES_128_CFB,
+      HashingAlgorithm::Sha256,
+    )
+    .map_err(|e| hw_err(format!("TPM2 session: {e}")))?
     .ok_or_else(|| hw_err(String::from("TPM2 returned no session")))?;
   let (decrypt, response) = SessionAttributesBuilder::new()
     .with_decrypt(true)
     .with_encrypt(true)
     .build();
-  ctx.tr_sess_set_attributes(session, decrypt, response)
+  ctx
+    .tr_sess_set_attributes(session, decrypt, response)
     .map_err(|e| hw_err(format!("TPM2 session attributes: {e}")))?;
   Ok(session)
 }
 
 /// Trial sessions only compute a digest; nothing secret crosses the bus.
 fn start_trial_session(ctx: &mut Context) -> Result<AuthSession> {
-  ctx.start_auth_session(
-    None, None, None,
-    SessionType::Trial,
-    SymmetricDefinition::Null,
-    HashingAlgorithm::Sha256,
-  ).map_err(|e| hw_err(format!("TPM2 session: {e}")))?
+  ctx
+    .start_auth_session(
+      None,
+      None,
+      None,
+      SessionType::Trial,
+      SymmetricDefinition::Null,
+      HashingAlgorithm::Sha256,
+    )
+    .map_err(|e| hw_err(format!("TPM2 session: {e}")))?
     .ok_or_else(|| hw_err(String::from("TPM2 returned no session")))
 }
 
 /// Run `TPM2_PolicyPCR` against a session. An empty `pcr_digest` tells the
 /// TPM to use the *current* PCR values (the unlock path); an explicit digest
 /// pins the policy to specific values (the enrollment path).
-fn apply_policy_pcr(ctx: &mut Context, session: AuthSession, pcr_digest: Digest, selection: PcrSelectionList) -> Result<()> {
-  let policy_session = PolicySession::try_from(session)
-    .map_err(|e| hw_err(format!("TPM2 policy session: {e}")))?;
-  ctx.policy_pcr(policy_session, pcr_digest, selection)
+fn apply_policy_pcr(
+  ctx: &mut Context,
+  session: AuthSession,
+  pcr_digest: Digest,
+  selection: PcrSelectionList,
+) -> Result<()> {
+  let policy_session =
+    PolicySession::try_from(session).map_err(|e| hw_err(format!("TPM2 policy session: {e}")))?;
+  ctx
+    .policy_pcr(policy_session, pcr_digest, selection)
     .map_err(|e| hw_err(format!("TPM2 policy_pcr: {e}")))
 }
 
@@ -245,9 +288,10 @@ impl Tpm2Crypt {
     let trial = start_trial_session(&mut ctx)?;
     apply_policy_pcr(&mut ctx, trial, pcr_digest, selection.clone())?;
     let policy_digest = {
-      let policy_session = PolicySession::try_from(trial)
-        .map_err(|e| hw_err(format!("TPM2 policy session: {e}")))?;
-      let digest = ctx.policy_get_digest(policy_session)
+      let policy_session =
+        PolicySession::try_from(trial).map_err(|e| hw_err(format!("TPM2 policy session: {e}")))?;
+      let digest = ctx
+        .policy_get_digest(policy_session)
         .map_err(|e| hw_err(format!("TPM2 policy_get_digest: {e}")));
       flush_session(&mut ctx, trial);
       digest?
@@ -267,56 +311,72 @@ impl Tpm2Crypt {
       .with_name_hashing_algorithm(HashingAlgorithm::Sha256)
       .with_object_attributes(attributes)
       .with_auth_policy(policy_digest.clone())
-      .with_keyed_hash_parameters(PublicKeyedHashParameters::new(KeyedHashScheme::HMAC_SHA_256))
+      .with_keyed_hash_parameters(PublicKeyedHashParameters::new(
+        KeyedHashScheme::HMAC_SHA_256,
+      ))
       .with_keyed_hash_unique_identifier(Digest::default())
       .build()?;
 
     let primary = create_primary(&mut ctx)?;
     let primary_name = object_name(&mut ctx, primary)?;
-    let created = ctx.execute_with_nullauth_session(|ctx| {
-      ctx.create(primary, public, None, None, None, None)
-    }).map_err(|e| hw_err(format!("TPM2 create: {e}")))?;
-    let key = ctx.execute_with_nullauth_session(|ctx| {
-      ctx.load(primary, created.out_private.clone(), created.out_public.clone())
-    }).map_err(|e| hw_err(format!("TPM2 load: {e}")))?;
+    let created = ctx
+      .execute_with_nullauth_session(|ctx| ctx.create(primary, public, None, None, None, None))
+      .map_err(|e| hw_err(format!("TPM2 create: {e}")))?;
+    let key = ctx
+      .execute_with_nullauth_session(|ctx| {
+        ctx.load(
+          primary,
+          created.out_private.clone(),
+          created.out_public.clone(),
+        )
+      })
+      .map_err(|e| hw_err(format!("TPM2 load: {e}")))?;
     let _ = ctx.flush_context(primary.into());
 
     let blob = Tpm2KeyBlob {
       version: 1,
-      public: created.out_public.marshall()
+      public: created
+        .out_public
+        .marshall()
         .map_err(|e| hw_err(format!("TPM2 marshall: {e}")))?,
       private: created.out_private.to_vec(),
       policy_digest: policy_digest.to_vec(),
       pcr_slots: pcr_slots.to_vec(),
       primary_name: Some(primary_name.clone()),
     };
-    Ok((Self {
-      context: Mutex::new(ctx),
-      key,
-      pcr_selection: selection,
-      policy_digest,
-      primary_name: Some(primary_name),
-    }, blob))
+    Ok((
+      Self {
+        context: Mutex::new(ctx),
+        key,
+        pcr_selection: selection,
+        policy_digest,
+        primary_name: Some(primary_name),
+      },
+      blob,
+    ))
   }
 
   /// Reopen a previously enrolled HMAC key from its persisted blob.
   pub fn open(blob: &Tpm2KeyBlob) -> Result<Self> {
     if blob.version != 1 {
-      return Err(hw_err(format!("unsupported TPM2 key blob version {}", blob.version)));
+      return Err(hw_err(format!(
+        "unsupported TPM2 key blob version {}",
+        blob.version
+      )));
     }
     let mut ctx = open_context()?;
     let selection = pcr_selection(&blob.pcr_slots)?;
-    let public = Public::unmarshall(&blob.public)
-      .map_err(|e| hw_err(format!("TPM2 unmarshall: {e}")))?;
+    let public =
+      Public::unmarshall(&blob.public).map_err(|e| hw_err(format!("TPM2 unmarshall: {e}")))?;
     let private = Private::try_from(blob.private.clone())
       .map_err(|e| hw_err(format!("TPM2 private blob: {e}")))?;
     let policy_digest = Digest::try_from(blob.policy_digest.clone())
       .map_err(|e| hw_err(format!("TPM2 policy digest: {e}")))?;
 
     let primary = checked_primary(&mut ctx, blob.primary_name.as_deref())?;
-    let key = ctx.execute_with_nullauth_session(|ctx| {
-      ctx.load(primary, private, public)
-    }).map_err(|e| hw_err(format!("TPM2 load: {e}")));
+    let key = ctx
+      .execute_with_nullauth_session(|ctx| ctx.load(primary, private, public))
+      .map_err(|e| hw_err(format!("TPM2 load: {e}")));
     let _ = ctx.flush_context(primary.into());
     let key = key?;
 
@@ -346,25 +406,35 @@ impl Tpm2Crypt {
 impl HwHmac for Tpm2Crypt {
   fn hmac(&self, data: Zeroizing<Vec<u8>>) -> Result<Zeroizing<[u8; 32]>> {
     let mut ctx = self.lock();
-    let buffer = MaxBuffer::try_from(data.to_vec())
-      .map_err(|e| hw_err(format!("TPM2 HMAC input: {e}")))?;
+    let buffer =
+      MaxBuffer::try_from(data.to_vec()).map_err(|e| hw_err(format!("TPM2 HMAC input: {e}")))?;
 
     let primary = checked_primary(&mut ctx, self.primary_name.as_deref())?;
     let session = start_salted_session(&mut ctx, SessionType::Policy, primary);
     let _ = ctx.flush_context(primary.into());
     let session = session?;
     // empty digest: satisfy the policy with whatever the PCRs hold right now
-    let result = apply_policy_pcr(&mut ctx, session, Digest::default(), self.pcr_selection.clone())
-      .and_then(|_| {
-        ctx.execute_with_session(Some(session), |ctx| {
+    let result = apply_policy_pcr(
+      &mut ctx,
+      session,
+      Digest::default(),
+      self.pcr_selection.clone(),
+    )
+    .and_then(|_| {
+      ctx
+        .execute_with_session(Some(session), |ctx| {
           ctx.hmac(self.key.into(), buffer, HashingAlgorithm::Sha256)
-        }).map_err(|e| hw_err(format!("TPM2 hmac: {e}")))
-      });
+        })
+        .map_err(|e| hw_err(format!("TPM2 hmac: {e}")))
+    });
     flush_session(&mut ctx, session);
 
     let digest = result?;
     if digest.len() != 32 {
-      return Err(hw_err(format!("TPM2 HMAC returned {} bytes, expected 32", digest.len())));
+      return Err(hw_err(format!(
+        "TPM2 HMAC returned {} bytes, expected 32",
+        digest.len()
+      )));
     }
     let mut out = Zeroizing::new([0u8; 32]);
     out.copy_from_slice(digest.as_slice());
@@ -398,20 +468,23 @@ impl HwSeal for Tpm2Crypt {
     let primary = checked_primary(&mut ctx, self.primary_name.as_deref())?;
     // salted hmac session: TPM2_Create's first parameter (the sensitive
     // data) is encrypted on its way to the chip
-    let created = start_salted_session(&mut ctx, SessionType::Hmac, primary)
-      .and_then(|session| {
-        let created = ctx.execute_with_session(Some(session), |ctx| {
+    let created = start_salted_session(&mut ctx, SessionType::Hmac, primary).and_then(|session| {
+      let created = ctx
+        .execute_with_session(Some(session), |ctx| {
           ctx.create(primary, public, None, Some(sensitive), None, None)
-        }).map_err(|e| hw_err(format!("TPM2 seal: {e}")));
-        flush_session(&mut ctx, session);
-        created
-      });
+        })
+        .map_err(|e| hw_err(format!("TPM2 seal: {e}")));
+      flush_session(&mut ctx, session);
+      created
+    });
     let _ = ctx.flush_context(primary.into());
     let created = created?;
 
     let blob = Tpm2SealedBlob {
       version: 1,
-      public: created.out_public.marshall()
+      public: created
+        .out_public
+        .marshall()
         .map_err(|e| hw_err(format!("TPM2 marshall: {e}")))?,
       private: created.out_private.to_vec(),
     };
@@ -421,18 +494,21 @@ impl HwSeal for Tpm2Crypt {
   fn unseal(&self, data: Zeroizing<Vec<u8>>) -> Result<Zeroizing<Vec<u8>>> {
     let blob: Tpm2SealedBlob = serde_json::from_slice(&data)?;
     if blob.version != 1 {
-      return Err(hw_err(format!("unsupported TPM2 sealed blob version {}", blob.version)));
+      return Err(hw_err(format!(
+        "unsupported TPM2 sealed blob version {}",
+        blob.version
+      )));
     }
     let mut ctx = self.lock();
-    let public = Public::unmarshall(&blob.public)
-      .map_err(|e| hw_err(format!("TPM2 unmarshall: {e}")))?;
+    let public =
+      Public::unmarshall(&blob.public).map_err(|e| hw_err(format!("TPM2 unmarshall: {e}")))?;
     let private = Private::try_from(blob.private.clone())
       .map_err(|e| hw_err(format!("TPM2 private blob: {e}")))?;
 
     let primary = checked_primary(&mut ctx, self.primary_name.as_deref())?;
-    let object = ctx.execute_with_nullauth_session(|ctx| {
-      ctx.load(primary, private, public)
-    }).map_err(|e| hw_err(format!("TPM2 load: {e}")));
+    let object = ctx
+      .execute_with_nullauth_session(|ctx| ctx.load(primary, private, public))
+      .map_err(|e| hw_err(format!("TPM2 load: {e}")));
     let object = match object {
       Ok(object) => object,
       Err(e) => {
@@ -450,12 +526,17 @@ impl HwSeal for Tpm2Crypt {
         return Err(e);
       }
     };
-    let result = apply_policy_pcr(&mut ctx, session, Digest::default(), self.pcr_selection.clone())
-      .and_then(|_| {
-        ctx.execute_with_session(Some(session), |ctx| {
-          ctx.unseal(object.into())
-        }).map_err(|e| hw_err(format!("TPM2 unseal: {e}")))
-      });
+    let result = apply_policy_pcr(
+      &mut ctx,
+      session,
+      Digest::default(),
+      self.pcr_selection.clone(),
+    )
+    .and_then(|_| {
+      ctx
+        .execute_with_session(Some(session), |ctx| ctx.unseal(object.into()))
+        .map_err(|e| hw_err(format!("TPM2 unseal: {e}")))
+    });
     flush_session(&mut ctx, session);
     let _ = ctx.flush_context(object.into());
 

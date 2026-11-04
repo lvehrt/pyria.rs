@@ -1,11 +1,11 @@
-use fido2_rs::{
-    assertion::AssertRequest,
-    credentials::{Extensions, Opt},
-    device::Device,
-};
-use anyhow::{Result, anyhow};
-use zeroize::Zeroizing;
 use crate::error::PyriaCryptError;
+use anyhow::{Result, anyhow};
+use fido2_rs::{
+  assertion::AssertRequest,
+  credentials::{Extensions, Opt},
+  device::Device,
+};
+use zeroize::Zeroizing;
 
 use super::crypto::HwHmac;
 use sha2::{Digest, Sha256};
@@ -13,34 +13,34 @@ use sha2::{Digest, Sha256};
 pub struct Fido2Crypt {
   device: Device,
   pin: Zeroizing<Option<String>>,
-  fido2_data: Fido2Data
+  fido2_data: Fido2Data,
 }
 pub struct Fido2Data {
   rp_id: String,
   client_data: String,
-  credential_id: Vec<u8>
+  credential_id: Vec<u8>,
 }
 
 fn assert_request(from: &Fido2Data) -> Result<AssertRequest> {
   let mut request = AssertRequest::new();
   request
-      .set_rp(&from.rp_id)
-      .map_err(|e| anyhow!("set rp: {e}"))?;
+    .set_rp(&from.rp_id)
+    .map_err(|e| anyhow!("set rp: {e}"))?;
   request
-      .set_client_data(&from.client_data)
-      .map_err(|e| anyhow!("set client data: {e}"))?;
+    .set_client_data(&from.client_data)
+    .map_err(|e| anyhow!("set client data: {e}"))?;
   request
-      .set_allow_credential(&from.credential_id)
-      .map_err(|e| anyhow::anyhow!("set allow credential: {e}"))?;
+    .set_allow_credential(&from.credential_id)
+    .map_err(|e| anyhow::anyhow!("set allow credential: {e}"))?;
   request
-      .set_extensions(Extensions::HMAC_SECRET)
-      .map_err(|e| anyhow::anyhow!("set extensions: {e}"))?;
+    .set_extensions(Extensions::HMAC_SECRET)
+    .map_err(|e| anyhow::anyhow!("set extensions: {e}"))?;
   request
-      .set_uv(Opt::True)
-      .map_err(|e| anyhow::anyhow!("set uv: {e}"))?;
+    .set_uv(Opt::True)
+    .map_err(|e| anyhow::anyhow!("set uv: {e}"))?;
   request
-      .set_up(Opt::True)
-      .map_err(|e| anyhow::anyhow!("set up: {e}"))?;
+    .set_up(Opt::True)
+    .map_err(|e| anyhow::anyhow!("set up: {e}"))?;
   Ok(request)
 }
 
@@ -49,7 +49,7 @@ impl Fido2Crypt {
     Ok(Self {
       device,
       pin,
-      fido2_data: data
+      fido2_data: data,
     })
   }
 }
