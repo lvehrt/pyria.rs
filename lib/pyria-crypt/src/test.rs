@@ -320,6 +320,56 @@ mod tpm2_hw {
     Ok(())
   }
 
+  /// Binding PCR 16 to a value it doesn't hold yet: unusable now, usable
+  /// once the PCR reaches that value. Models PCR 15 = 0 at unlock time.
+  #[test]
+  #[ignore = "requires a TPM (set TPM2TOOLS_TCTI, e.g. to a swtpm socket)"]
+  fn expected_values_override_current_ones() -> Result<()> {
+    use tss_esapi::{
+      Context, TctiNameConf,
+      handles::PcrHandle,
+      interface_types::algorithm::HashingAlgorithm,
+      structures::{Digest, DigestValues},
+    };
+    // PCR 16 is resettable but this test only needs its value to move
+    let extend_with = [0x5Au8; 32];
+    let mut ctx = Context::new(TctiNameConf::from_environment_variable()?)?;
+    let (_, _, now) = ctx.pcr_read(
+      tss_esapi::structures::PcrSelectionListBuilder::new()
+        .with_selection(
+          HashingAlgorithm::Sha256,
+          &[tss_esapi::structures::PcrSlot::Slot16],
+        )
+        .build()?,
+    )?;
+    let mut current = [0u8; 32];
+    current.copy_from_slice(now.value()[0].as_slice());
+    let future = pcr::extend(&current, &extend_with);
+
+    let (tpm, _) = Tpm2Crypt::enroll_expecting(&[16], &[(16, future)])?;
+    assert!(
+      tpm.salt().is_err(),
+      "must not unlock before PCR 16 reaches the expected value"
+    );
+
+    let mut values = DigestValues::new();
+    values.set(
+      HashingAlgorithm::Sha256,
+      Digest::try_from(extend_with.to_vec())?,
+    );
+    ctx.execute_with_nullauth_session(|ctx| ctx.pcr_extend(PcrHandle::Pcr16, values))?;
+    assert!(
+      tpm.salt().is_ok(),
+      "must unlock once PCR 16 holds the expected value"
+    );
+
+    assert!(
+      Tpm2Crypt::enroll_expecting(&[7], &[(16, future)]).is_err(),
+      "unselected override must be refused"
+    );
+    Ok(())
+  }
+
   #[test]
   #[ignore = "requires a TPM (set TPM2TOOLS_TCTI, e.g. to a swtpm socket)"]
   fn foreign_primary_is_rejected() -> Result<()> {

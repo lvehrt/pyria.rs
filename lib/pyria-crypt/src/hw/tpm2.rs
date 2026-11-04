@@ -83,8 +83,17 @@ fn hw_err(reason: String) -> anyhow::Error {
 }
 
 fn open_context() -> Result<Context> {
-  let tcti = TctiNameConf::from_environment_variable()
-    .unwrap_or_else(|_| TctiNameConf::Device(Default::default()));
+  let tcti = match TctiNameConf::from_environment_variable() {
+    Ok(tcti) => tcti,
+    // prefer the kernel's resource manager, like systemd does: /dev/tpm0 is
+    // exclusive, so talking to it directly fights every other TPM user
+    Err(_) if std::path::Path::new("/dev/tpmrm0").exists() => TctiNameConf::Device(
+      "/dev/tpmrm0"
+        .parse()
+        .map_err(|e| hw_err(format!("TPM2 tcti: {e}")))?,
+    ),
+    Err(_) => TctiNameConf::Device(Default::default()),
+  };
   Context::new(tcti).map_err(|e| hw_err(format!("TPM2 context: {e}")))
 }
 
@@ -193,15 +202,33 @@ fn checked_primary(ctx: &mut Context, expected: Option<&[u8]>) -> Result<KeyHand
 
 /// SHA256 of the current values of the selected PCRs, ascending slot order;
 /// the `pcrDigest` input of `TPM2_PolicyPCR`.
-fn read_pcr_composite(ctx: &mut Context, selection: &PcrSelectionList) -> Result<Digest> {
-  let (_, _, digests) = ctx
+/// The current values of `slots` (sorted, deduplicated), in ascending order.
+fn read_pcr_values(ctx: &mut Context, slots: &[u8]) -> Result<Vec<(u8, [u8; 32])>> {
+  let mut sorted = slots.to_vec();
+  sorted.sort_unstable();
+  sorted.dedup();
+  let selection = pcr_selection(&sorted)?;
+  let (_, read, digests) = ctx
     .pcr_read(selection.clone())
     .map_err(|e| hw_err(format!("TPM2 pcr_read: {e}")))?;
-  let mut hasher = Sha256::new();
-  for digest in digests.value() {
-    hasher.update(digest.as_slice());
+  // the TPM may return fewer PCRs than asked for (unallocated bank, or the
+  // per-call limit); a short read would silently bind to the wrong set
+  if read != selection || digests.value().len() != sorted.len() {
+    return Err(hw_err(String::from(
+      "TPM2 pcr_read returned a different selection than requested",
+    )));
   }
-  Digest::try_from(hasher.finalize().to_vec()).map_err(|e| hw_err(format!("PCR composite: {e}")))
+  sorted
+    .iter()
+    .zip(digests.value())
+    .map(|(slot, digest)| {
+      let value: [u8; 32] = digest
+        .as_slice()
+        .try_into()
+        .map_err(|_| hw_err(format!("PCR {slot} is not a SHA-256 value")))?;
+      Ok((*slot, value))
+    })
+    .collect()
 }
 
 /// Start a session salted with `salt_key` (pyria's storage primary). The
@@ -280,11 +307,42 @@ impl Tpm2Crypt {
   /// `pcr_slots`, and return it alongside the blob that must be persisted to
   /// reopen it on later boots.
   pub fn enroll(pcr_slots: &[u8]) -> Result<(Self, Tpm2KeyBlob)> {
+    Self::enroll_expecting(pcr_slots, &[])
+  }
+
+  /// Like [Tpm2Crypt::enroll], but binds some slots to an *expected* value
+  /// instead of their current one. The main use is PCR 15 = all zeroes:
+  /// with `tpm2-measure-pcr=yes`, systemd-cryptsetup extends PCR 15 as soon
+  /// as any volume is unlocked, so a key that requires PCR 15 to still be
+  /// zero can't be used after an attacker-controlled volume was unlocked
+  /// first. Enrollment usually runs after boot, when PCR 15 is no longer
+  /// zero, hence the override. Every slot in `expected` must also be in
+  /// `pcr_slots`.
+  pub fn enroll_expecting(
+    pcr_slots: &[u8],
+    expected: &[(u8, [u8; 32])],
+  ) -> Result<(Self, Tpm2KeyBlob)> {
+    if let Some((slot, _)) = expected.iter().find(|(slot, _)| !pcr_slots.contains(slot)) {
+      return Err(hw_err(format!(
+        "expected value given for PCR {slot}, which isn't selected"
+      )));
+    }
     let mut ctx = open_context()?;
     let selection = pcr_selection(pcr_slots)?;
 
-    // trial session: compute the policy digest the current PCRs produce
-    let pcr_digest = read_pcr_composite(&mut ctx, &selection)?;
+    // trial session: compute the policy digest the bound PCR values produce
+    let values: Vec<[u8; 32]> = read_pcr_values(&mut ctx, pcr_slots)?
+      .into_iter()
+      .map(|(slot, current)| {
+        expected
+          .iter()
+          .find(|(s, _)| *s == slot)
+          .map(|(_, v)| *v)
+          .unwrap_or(current)
+      })
+      .collect();
+    let pcr_digest = Digest::try_from(crate::pcr::composite_digest(&values).to_vec())
+      .map_err(|e| hw_err(format!("PCR composite: {e}")))?;
     let trial = start_trial_session(&mut ctx)?;
     apply_policy_pcr(&mut ctx, trial, pcr_digest, selection.clone())?;
     let policy_digest = {
