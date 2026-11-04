@@ -173,6 +173,30 @@ mod pipeline {
   }
 
   #[test]
+  fn derive_sized_wrong_length_is_an_error_not_a_panic() {
+    let result = Key::builder()
+      .with_data(z(b"salt"))
+      .with_data(z(b"material"))
+      .then_expand(32)
+      .build()
+      .derive_sized::<64>();
+    assert!(result.is_err());
+  }
+
+  #[test]
+  fn leftover_stack_values_are_an_error() {
+    // an extra push that nothing consumes: the caller's program is wrong
+    let result = Key::builder()
+      .with_data(z(b"forgotten"))
+      .with_data(z(b"salt"))
+      .with_data(z(b"material"))
+      .then_expand(32)
+      .build()
+      .derive();
+    assert!(result.is_err());
+  }
+
+  #[test]
   fn derive_sized_returns_fixed_array() -> Result<()> {
     let key: Zeroizing<[u8; 32]> = Key::builder()
       .with_data(z(b"salt"))

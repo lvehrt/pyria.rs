@@ -72,10 +72,19 @@ impl Key {
         }
       }
     }
-    pop(&mut stack)
+    let key = pop(&mut stack)?;
+    // a program that leaves values behind almost certainly consumed the
+    // wrong ones (e.g. a salt where key material was meant), so refuse it
+    // instead of returning whatever happened to end up on top
+    if !stack.is_empty() {
+      return Err(anyhow::anyhow!(PyriaCryptError::KeyDerivationFailed {
+        reason: format!("{} unused value(s) left on the stack after derivation", stack.len()),
+      }));
+    }
+    Ok(key)
   }
   pub fn derive_sized<const S: usize>(&self) -> anyhow::Result<Zeroizing<[u8; S]>> {
-    Ok(size_vector(self.derive()?))
+    size_vector(self.derive()?)
   }
 }
 
@@ -88,10 +97,16 @@ fn pop<T>(stack: &mut Vec<T>) -> anyhow::Result<T> {
 fn vectorize_slice<T: Zeroize + Clone, const S: usize>(input: Zeroizing<[T; S]>) -> Zeroizing<Vec<T>> {
   Zeroizing::new(input.to_vec())
 }
-fn size_vector<T: Zeroize + Clone + Copy + Default, const S: usize> (input: Zeroizing<Vec<T>>) -> Zeroizing<[T; S]> {
-  let mut res = [T::default(); S];
-  res.clone_from_slice(input.as_slice());
-  Zeroizing::new(res)
+fn size_vector<T: Zeroize + Copy + Default, const S: usize>(input: Zeroizing<Vec<T>>) -> anyhow::Result<Zeroizing<[T; S]>> {
+  if input.len() != S {
+    return Err(anyhow::anyhow!(PyriaCryptError::KeyDerivationFailed {
+      reason: format!("derived {} bytes, expected {S}", input.len()),
+    }));
+  }
+  // fill in place so no un-zeroized copy of the key is left on the stack
+  let mut res = Zeroizing::new([T::default(); S]);
+  res.copy_from_slice(input.as_slice());
+  Ok(res)
 }
 
 pub struct KeyBuilder {
