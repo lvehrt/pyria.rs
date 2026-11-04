@@ -35,6 +35,7 @@
               runHook postBuild
             '';
             doCheck = false;
+            doInstallCheck = false;
             installPhase = "touch $out";
           });
           fmt = pkgs.runCommand "pyria-rs-fmt" { nativeBuildInputs = [ pkgs.rustfmt ]; } ''

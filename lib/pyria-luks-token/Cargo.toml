@@ -1,0 +1,18 @@
+[package]
+name = "pyria-luks-token"
+version = "0.1.0"
+edition = "2024"
+description = "libcryptsetup token plugin (libcryptsetup-token-pyria-hybrid.so) for pyria keyslots"
+
+[lib]
+# wrapped into libcryptsetup-token-pyria-hybrid.so by shim.c; see nix/workspace.nix
+name = "pyria_luks_token"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+libc.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+libcryptsetup-rs-sys.workspace = true
+pyria-crypt.workspace = true
+pyria-luks.workspace = true
