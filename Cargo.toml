@@ -9,6 +9,7 @@ members = [
 [workspace.dependencies]
 
 pyria-crypt = { path = "./lib/pyria-crypt" }
+pyria-luks-token = { path = "./lib/pyria-luks-token" }
 pyria-disk = { path = "./lib/pyria-disk" }
 pyria-luks = { path = "./lib/pyria-luks" }
 pyria-nix = { path = "./lib/pyria-nix" }
@@ -36,7 +37,9 @@ argon2 = { version = "0.5.3" }
 chacha20 = { version = "0.10.0", features = ["rng", "zeroize"] }
 fido2-rs = { version = "0.5.0"}
 hkdf = { version = "0.13.0" }
+hmac = { version = "0.13.0" }
 libcryptsetup-rs = { version = "0.15.1", features = ["mutex"] }
+libcryptsetup-rs-sys = { version = "0.6.1" }
 tss-esapi = { version = "7.7.0" }
 zerocopy = { version = "0.8.48" }
 zeroize = { version = "1.8.2" }

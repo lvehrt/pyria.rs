@@ -322,6 +322,36 @@ impl Tpm2Crypt {
     pcr_slots: &[u8],
     expected: &[(u8, [u8; 32])],
   ) -> Result<(Self, Tpm2KeyBlob)> {
+    Self::enroll_inner(pcr_slots, expected, None)
+  }
+
+  /// Enroll an HMAC key that pyria generates (instead of the TPM), so the
+  /// enrolling process can compute the HMAC once in software without
+  /// satisfying the policy. That's what makes binding to *future* PCR
+  /// values usable: after boot, PCR 15 is no longer zero, so a TPM-generated
+  /// key bound to PCR 15 = 0 couldn't be used to compute the keyslot key at
+  /// enrollment time. The software copy is zeroized on drop; afterwards
+  /// only the TPM (under the policy) can compute the HMAC.
+  pub fn enroll_imported(
+    pcr_slots: &[u8],
+    expected: &[(u8, [u8; 32])],
+  ) -> Result<(SoftwareHmac, Tpm2KeyBlob)> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    {
+      use std::io::Read;
+      std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(key.as_mut_slice()))
+        .map_err(|e| hw_err(format!("reading /dev/urandom: {e}")))?;
+    }
+    let (_, blob) = Self::enroll_inner(pcr_slots, expected, Some(&key))?;
+    Ok((SoftwareHmac { key }, blob))
+  }
+
+  fn enroll_inner(
+    pcr_slots: &[u8],
+    expected: &[(u8, [u8; 32])],
+    imported: Option<&[u8; 32]>,
+  ) -> Result<(Self, Tpm2KeyBlob)> {
     if let Some((slot, _)) = expected.iter().find(|(slot, _)| !pcr_slots.contains(slot)) {
       return Err(hw_err(format!(
         "expected value given for PCR {slot}, which isn't selected"
@@ -360,7 +390,7 @@ impl Tpm2Crypt {
     let attributes = ObjectAttributesBuilder::new()
       .with_fixed_tpm(true)
       .with_fixed_parent(true)
-      .with_sensitive_data_origin(true)
+      .with_sensitive_data_origin(imported.is_none())
       .with_user_with_auth(false)
       .with_sign_encrypt(true)
       .build()?;
@@ -377,9 +407,32 @@ impl Tpm2Crypt {
 
     let primary = create_primary(&mut ctx)?;
     let primary_name = object_name(&mut ctx, primary)?;
-    let created = ctx
-      .execute_with_nullauth_session(|ctx| ctx.create(primary, public, None, None, None, None))
-      .map_err(|e| hw_err(format!("TPM2 create: {e}")))?;
+    let created = match imported {
+      None => ctx
+        .execute_with_nullauth_session(|ctx| ctx.create(primary, public, None, None, None, None))
+        .map_err(|e| hw_err(format!("TPM2 create: {e}"))),
+      Some(key) => {
+        let sensitive = SensitiveData::try_from(key.to_vec())
+          .map_err(|e| hw_err(format!("TPM2 import key: {e}")))?;
+        // salted session, so the key is encrypted on its way to the chip
+        start_salted_session(&mut ctx, SessionType::Hmac, primary).and_then(|session| {
+          let created = ctx
+            .execute_with_session(Some(session), |ctx| {
+              ctx.create(primary, public, None, Some(sensitive), None, None)
+            })
+            .map_err(|e| hw_err(format!("TPM2 create: {e}")));
+          flush_session(&mut ctx, session);
+          created
+        })
+      }
+    };
+    let created = match created {
+      Ok(created) => created,
+      Err(e) => {
+        let _ = ctx.flush_context(primary.into());
+        return Err(e);
+      }
+    };
     let key = ctx
       .execute_with_nullauth_session(|ctx| {
         ctx.load(
@@ -458,6 +511,25 @@ impl Tpm2Crypt {
       Ok(guard) => guard,
       Err(poisoned) => poisoned.into_inner(),
     }
+  }
+}
+
+/// A software HMAC-SHA256 holding the key that [Tpm2Crypt::enroll_imported]
+/// put into the TPM. Produces the same output as the TPM would. Exists only
+/// for the duration of an enrollment.
+pub struct SoftwareHmac {
+  key: Zeroizing<[u8; 32]>,
+}
+
+impl HwHmac for SoftwareHmac {
+  fn hmac(&self, data: Zeroizing<Vec<u8>>) -> Result<Zeroizing<[u8; 32]>> {
+    use hmac::{KeyInit, Mac};
+    let mut mac = hmac::Hmac::<Sha256>::new_from_slice(self.key.as_slice())
+      .map_err(|e| anyhow!("hmac key: {e}"))?;
+    mac.update(&data);
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(&mac.finalize().into_bytes());
+    Ok(out)
   }
 }
 

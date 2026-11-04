@@ -370,6 +370,43 @@ mod tpm2_hw {
     Ok(())
   }
 
+  /// The imported key's software HMAC must equal the TPM's, and the TPM
+  /// side must still be gated by the (future-value) policy.
+  #[test]
+  #[ignore = "requires a TPM (set TPM2TOOLS_TCTI, e.g. to a swtpm socket)"]
+  fn imported_key_matches_tpm_and_respects_future_policy() -> Result<()> {
+    use tss_esapi::{
+      Context, TctiNameConf,
+      handles::PcrHandle,
+      interface_types::algorithm::HashingAlgorithm,
+      structures::{Digest, DigestValues, PcrSelectionListBuilder, PcrSlot},
+    };
+    // bound to current values: software and TPM must agree
+    let (soft, blob) = Tpm2Crypt::enroll_imported(&[7], &[])?;
+    let tpm = Tpm2Crypt::open(&blob)?;
+    assert_eq!(soft.hmac(z(b"probe"))?, tpm.hmac(z(b"probe"))?);
+
+    // bound to a future PCR 16: software works now, TPM only later
+    let step = [0xA5u8; 32];
+    let mut ctx = Context::new(TctiNameConf::from_environment_variable()?)?;
+    let (_, _, now) = ctx.pcr_read(
+      PcrSelectionListBuilder::new()
+        .with_selection(HashingAlgorithm::Sha256, &[PcrSlot::Slot16])
+        .build()?,
+    )?;
+    let mut current = [0u8; 32];
+    current.copy_from_slice(now.value()[0].as_slice());
+    let (soft, blob) = Tpm2Crypt::enroll_imported(&[16], &[(16, pcr::extend(&current, &step))])?;
+    let expected = soft.hmac(z(b"probe"))?;
+    let tpm = Tpm2Crypt::open(&blob)?;
+    assert!(tpm.hmac(z(b"probe")).is_err(), "policy must not hold yet");
+    let mut values = DigestValues::new();
+    values.set(HashingAlgorithm::Sha256, Digest::try_from(step.to_vec())?);
+    ctx.execute_with_nullauth_session(|ctx| ctx.pcr_extend(PcrHandle::Pcr16, values))?;
+    assert_eq!(tpm.hmac(z(b"probe"))?, expected);
+    Ok(())
+  }
+
   #[test]
   #[ignore = "requires a TPM (set TPM2TOOLS_TCTI, e.g. to a swtpm socket)"]
   fn foreign_primary_is_rejected() -> Result<()> {
