@@ -29,6 +29,98 @@ enum Luks {
   /// Unlock a volume through the pyria token, like systemd-cryptsetup would
   /// (needs libcryptsetup-token-pyria-hybrid.so on the library path)
   Open(OpenArgs),
+  /// Derive the keyslot key into a key file for systemd-cryptsetup. Used in
+  /// the initrd when tpm2-measure-pcr=yes, which makes systemd skip token
+  /// plugins. Exits 0 with the key written, 2 if the TPM refuses (boot state
+  /// changed: let systemd ask for the recovery passphrase instead).
+  KeyFile(KeyFileArgs),
+}
+
+#[derive(Args)]
+struct KeyFileArgs {
+  #[command(flatten)]
+  device: Device,
+  /// Where to write the key (mode 0400), e.g. /run/cryptsetup-keys.d/root.key
+  #[arg(long)]
+  output: PathBuf,
+  /// File holding the pyria passphrase; default: ask via systemd-ask-password
+  #[arg(long)]
+  passphrase_file: Option<PathBuf>,
+  /// Passphrase attempts when asking interactively
+  #[arg(long, default_value_t = 3)]
+  tries: u32,
+}
+
+fn ask_password(device: &Path) -> anyhow::Result<Zeroizing<Vec<u8>>> {
+  let out = std::process::Command::new("systemd-ask-password")
+    .arg(format!("--id=pyria-luks:{}", device.display()))
+    .arg("--timeout=0")
+    .arg(format!(
+      "Please enter pyria passphrase for {}:",
+      device.display()
+    ))
+    .stderr(std::process::Stdio::inherit())
+    .output()
+    .context("running systemd-ask-password")?;
+  anyhow::ensure!(out.status.success(), "systemd-ask-password failed");
+  let mut pass = Zeroizing::new(out.stdout);
+  // systemd-ask-password terminates the answer with a newline
+  if pass.last() == Some(&b'\n') {
+    pass.pop();
+  }
+  Ok(pass)
+}
+
+fn write_key_file(path: &Path, key: &[u8]) -> anyhow::Result<()> {
+  use std::io::Write;
+  use std::os::unix::fs::OpenOptionsExt;
+  if let Some(dir) = path.parent() {
+    std::fs::create_dir_all(dir)?;
+  }
+  let mut f = std::fs::OpenOptions::new()
+    .write(true)
+    .create(true)
+    .truncate(true)
+    .mode(0o400)
+    .open(path)
+    .with_context(|| format!("creating {}", path.display()))?;
+  f.write_all(key)?;
+  Ok(())
+}
+
+fn key_file(a: KeyFileArgs) -> anyhow::Result<std::process::ExitCode> {
+  let tries = if a.passphrase_file.is_some() {
+    1
+  } else {
+    a.tries.max(1)
+  };
+  for attempt in 1..=tries {
+    let pass = match &a.passphrase_file {
+      Some(path) => read_secret_file(path)?,
+      None => ask_password(&a.device.device)?,
+    };
+    match pyria_luks::derive_verified_key(&a.device.device, a.device.header.as_deref(), &pass) {
+      Ok((keyslot, key)) => {
+        write_key_file(&a.output, key.as_slice())?;
+        eprintln!(
+          "pyria: key for keyslot {keyslot} written to {}",
+          a.output.display()
+        );
+        return Ok(std::process::ExitCode::SUCCESS);
+      }
+      Err(pyria_luks::DeriveError::WrongPassphrase) => {
+        eprintln!("pyria: wrong passphrase (attempt {attempt}/{tries})");
+      }
+      Err(pyria_luks::DeriveError::Hardware(e)) => {
+        eprintln!(
+          "pyria: TPM2 factor unavailable, leaving unlock to the recovery passphrase: {e:#}"
+        );
+        return Ok(std::process::ExitCode::from(2));
+      }
+      Err(e) => return Err(e.into()),
+    }
+  }
+  Ok(std::process::ExitCode::from(1))
 }
 
 #[derive(Args)]
@@ -111,8 +203,9 @@ fn secret(
   Ok(Zeroizing::new(input.interact()?.into_bytes()))
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<std::process::ExitCode> {
   match Cli::parse().command {
+    Command::Luks(Luks::KeyFile(a)) => return key_file(a),
     Command::Luks(Luks::Enroll(a)) => {
       let existing = secret(&a.existing_key_file, "existing passphrase", false)?;
       let new = secret(&a.passphrase_file, "new pyria passphrase", true)?;
@@ -149,5 +242,5 @@ fn main() -> anyhow::Result<()> {
       }
     }
   }
-  Ok(())
+  Ok(std::process::ExitCode::SUCCESS)
 }

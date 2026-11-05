@@ -165,3 +165,62 @@ pub fn open_with_token(
     .activate_by_token_pin::<()>(name, Some(TOKEN_TYPE), None, passphrase, None, flags)
     .map_err(|e: LibcryptErr| anyhow::anyhow!("token unlock failed: {e}"))
 }
+
+/// Find the first `pyria-hybrid` token on the device: `(token id, token)`.
+fn find_token(dev: &mut CryptDevice) -> anyhow::Result<(u32, PyriaToken)> {
+  // LUKS2 has at most 32 token slots
+  for id in 0..32 {
+    let Ok(json) = dev.token_handle().json_get(id) else {
+      continue;
+    };
+    if json.get("type").and_then(|t| t.as_str()) == Some(TOKEN_TYPE) {
+      return Ok((id, PyriaToken::from_json(&json)?));
+    }
+  }
+  anyhow::bail!("no {TOKEN_TYPE} token on this device")
+}
+
+/// Why [derive_verified_key] failed, so callers can tell "ask again" from
+/// "fall back to the recovery passphrase".
+#[derive(Debug, thiserror::Error)]
+pub enum DeriveError {
+  #[error("the passphrase does not open the pyria keyslot")]
+  WrongPassphrase,
+  #[error("the TPM2 factor is unavailable or its policy is not satisfied: {0}")]
+  Hardware(anyhow::Error),
+  #[error(transparent)]
+  Other(#[from] anyhow::Error),
+}
+
+/// Derive the keyslot key for `data` in-process (no token plugin), and
+/// check it really opens the pyria keyslot before returning it. This is the
+/// path for `systemd-cryptsetup` with `tpm2-measure-pcr=yes`: systemd
+/// disables token plugins whenever it has to measure the volume key, so the
+/// key is handed over as a key file instead.
+pub fn derive_verified_key(
+  data: &Path,
+  header: Option<&Path>,
+  passphrase: &[u8],
+) -> Result<(u32, zeroize::Zeroizing<[u8; crate::recipe::KEY_LEN]>), DeriveError> {
+  let mut dev = device(data, header)?;
+  let (_, token) = find_token(&mut dev)?;
+  let keyslot: u32 = token.keyslots[0]
+    .parse()
+    .map_err(|e| anyhow::anyhow!("bad keyslot in token: {e}"))?;
+  let tpm: Option<Arc<dyn pyria_crypt::hw::crypto::HwHmac>> = match &token.tpm2 {
+    Some(factor) => {
+      let blob = pyria_crypt::hw::tpm2::Tpm2KeyBlob::from(factor);
+      Some(Arc::new(
+        Tpm2Crypt::open(&blob).map_err(DeriveError::Hardware)?,
+      ))
+    }
+    None => None,
+  };
+  // with valid inputs, derivation only fails when the TPM refuses the policy
+  let key = derive_keyslot_key(&token, passphrase, tpm).map_err(DeriveError::Hardware)?;
+  dev
+    .activate_handle()
+    .activate_by_passphrase(None, Some(keyslot), key.as_slice(), CryptActivate::empty())
+    .map_err(|_| DeriveError::WrongPassphrase)?;
+  Ok((keyslot, key))
+}

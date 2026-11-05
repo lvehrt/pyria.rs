@@ -16,6 +16,6 @@ pub mod hex;
 pub mod recipe;
 pub mod token;
 
-pub use enroll::{EnrollOptions, enroll, open_with_token};
+pub use enroll::{DeriveError, EnrollOptions, derive_verified_key, enroll, open_with_token};
 pub use recipe::derive_keyslot_key;
 pub use token::{Argon2Params, PyriaToken, TOKEN_TYPE};
