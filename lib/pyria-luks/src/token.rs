@@ -1,7 +1,13 @@
 //! The LUKS2 token pyria stores next to its keyslot. Nothing in it is
-//! secret: the TPM2 private blob is encrypted to the TPM's storage key.
+//! secret: the TPM2 private blob is encrypted to the TPM's storage key, and
+//! a FIDO2 credential id is useless without the security key.
+//!
+//! Versions:
+//! - 1: passphrase AND (optionally) TPM2.
+//! - 2: passphrase AND at most one of TPM2 or FIDO2. A v2 token with a TPM2
+//!   factor derives exactly the same key as a v1 token with the same fields.
 
-use pyria_crypt::hw::tpm2::Tpm2KeyBlob;
+use pyria_crypt::hw::{fido2::Fido2Credential, tpm2::Tpm2KeyBlob};
 use serde::{Deserialize, Serialize};
 
 use crate::hex::serde_hex;
@@ -86,6 +92,63 @@ impl From<&Tpm2Factor> for Tpm2KeyBlob {
   }
 }
 
+/// FIDO2 factor, as stored in the token: a non-resident hmac-secret
+/// credential.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Fido2Factor {
+  #[serde(rename = "rp-id")]
+  pub rp_id: String,
+  #[serde(rename = "credential-id", with = "serde_hex")]
+  pub credential_id: Vec<u8>,
+  /// the security key's client PIN is required
+  #[serde(rename = "client-pin")]
+  pub client_pin: bool,
+  /// a touch is required
+  #[serde(rename = "user-presence")]
+  pub user_presence: bool,
+}
+
+impl From<&Fido2Credential> for Fido2Factor {
+  fn from(c: &Fido2Credential) -> Self {
+    Self {
+      rp_id: c.rp_id.clone(),
+      credential_id: c.credential_id.clone(),
+      client_pin: c.client_pin,
+      user_presence: c.user_presence,
+    }
+  }
+}
+
+impl From<&Fido2Factor> for Fido2Credential {
+  fn from(f: &Fido2Factor) -> Self {
+    Self {
+      rp_id: f.rp_id.clone(),
+      credential_id: f.credential_id.clone(),
+      client_pin: f.client_pin,
+      user_presence: f.user_presence,
+    }
+  }
+}
+
+/// Which hardware factor a token combines with the passphrase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FactorKind {
+  /// passphrase only: testing, no stronger than a plain keyslot
+  None,
+  Tpm2,
+  Fido2,
+}
+
+impl std::fmt::Display for FactorKind {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(match self {
+      Self::None => "passphrase only",
+      Self::Tpm2 => "passphrase + TPM2",
+      Self::Fido2 => "passphrase + FIDO2",
+    })
+  }
+}
+
 /// The JSON object stored as a LUKS2 token.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct PyriaToken {
@@ -101,10 +164,23 @@ pub struct PyriaToken {
   pub argon2: Argon2Params,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub tpm2: Option<Tpm2Factor>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub fido2: Option<Fido2Factor>,
 }
 
 impl PyriaToken {
-  pub const VERSION: u32 = 1;
+  /// The version new tokens are written with.
+  pub const VERSION: u32 = 2;
+  /// Oldest version still read.
+  pub const MIN_VERSION: u32 = 1;
+
+  pub fn factor(&self) -> FactorKind {
+    match (&self.tpm2, &self.fido2) {
+      (Some(_), _) => FactorKind::Tpm2,
+      (None, Some(_)) => FactorKind::Fido2,
+      (None, None) => FactorKind::None,
+    }
+  }
 
   pub fn from_json(value: &serde_json::Value) -> anyhow::Result<Self> {
     let token: Self = serde_json::from_value(value.clone())?;
@@ -121,9 +197,17 @@ impl PyriaToken {
   pub fn validate(&self) -> anyhow::Result<()> {
     anyhow::ensure!(self.type_ == TOKEN_TYPE, "not a {TOKEN_TYPE} token");
     anyhow::ensure!(
-      self.version == Self::VERSION,
+      (Self::MIN_VERSION..=Self::VERSION).contains(&self.version),
       "unsupported pyria token version {}",
       self.version
+    );
+    anyhow::ensure!(
+      self.fido2.is_none() || self.version >= 2,
+      "a FIDO2 factor needs token version 2"
+    );
+    anyhow::ensure!(
+      self.tpm2.is_none() || self.fido2.is_none(),
+      "a pyria token has at most one hardware factor"
     );
     anyhow::ensure!(
       self.keyslots.len() == 1,
@@ -143,6 +227,13 @@ impl PyriaToken {
         "tpm2 factor is missing the primary's name"
       );
       anyhow::ensure!(!tpm2.pcrs.is_empty(), "tpm2 factor binds no PCRs");
+    }
+    if let Some(fido2) = &self.fido2 {
+      anyhow::ensure!(!fido2.rp_id.is_empty(), "fido2 factor has no rp id");
+      anyhow::ensure!(
+        !fido2.credential_id.is_empty(),
+        "fido2 factor has no credential id"
+      );
     }
     Ok(())
   }
@@ -166,7 +257,58 @@ mod tests {
         pcrs: vec![7, 15],
         primary_name: vec![0, 0x0b, 9, 9],
       }),
+      fido2: None,
     }
+  }
+
+  fn fido2_sample() -> PyriaToken {
+    PyriaToken {
+      tpm2: None,
+      fido2: Some(Fido2Factor {
+        rp_id: "io.pyria.luks".into(),
+        credential_id: vec![0xc0, 0xff, 0xee],
+        client_pin: true,
+        user_presence: true,
+      }),
+      ..sample()
+    }
+  }
+
+  #[test]
+  fn fido2_json_roundtrip_and_shape() {
+    let token = fido2_sample();
+    let json = token.to_json().unwrap();
+    assert_eq!(json["pyria-version"], 2);
+    assert_eq!(json["fido2"]["credential-id"], "c0ffee");
+    assert_eq!(json["fido2"]["client-pin"], true);
+    assert!(json.get("tpm2").is_none());
+    assert_eq!(PyriaToken::from_json(&json).unwrap(), token);
+    assert_eq!(token.factor(), FactorKind::Fido2);
+  }
+
+  #[test]
+  fn version_1_tokens_still_read() {
+    let mut json = sample().to_json().unwrap();
+    json["pyria-version"] = 1.into();
+    let token = PyriaToken::from_json(&json).unwrap();
+    assert_eq!(token.version, 1);
+    assert_eq!(token.factor(), FactorKind::Tpm2);
+  }
+
+  #[test]
+  fn factor_rules() {
+    let mut both = sample();
+    both.fido2 = fido2_sample().fido2;
+    assert!(both.validate().is_err(), "two factors in one token");
+    let mut v1_fido = fido2_sample();
+    v1_fido.version = 1;
+    assert!(v1_fido.validate().is_err(), "fido2 needs v2");
+    let mut empty_cred = fido2_sample();
+    empty_cred.fido2.as_mut().unwrap().credential_id.clear();
+    assert!(empty_cred.validate().is_err());
+    let mut future = sample();
+    future.version = 3;
+    assert!(future.validate().is_err());
   }
 
   #[test]

@@ -15,7 +15,8 @@
 //! - `-ENOANO`: a PIN (the pyria passphrase) is required.
 //! - `-EAGAIN`: the TPM is missing, or its policy doesn't hold (wrong PCRs),
 //!   so the caller should fall back to another keyslot (the recovery
-//!   passphrase).
+//!   passphrase). Also returned for FIDO2 tokens, which only
+//!   `pyria luks key-file` can open (it needs the key's PIN and a touch).
 //! - `-EINVAL`: the token is malformed.
 //!
 //! A wrong passphrase isn't detected here: it yields a key that opens no
@@ -65,6 +66,12 @@ fn derive(
     log(&format!("malformed token: {e}"));
     -libc::EINVAL
   })?;
+  if token.fido2.is_some() {
+    // the plugin interface carries one PIN (the pyria passphrase); there's
+    // no way to also ask for the security key's PIN and a touch here
+    log("FIDO2 slots are opened by `pyria luks key-file`, not the token plugin");
+    return Err(-libc::EAGAIN);
+  }
   let tpm: Option<Arc<dyn HwHmac>> = match &token.tpm2 {
     Some(factor) => {
       let blob = Tpm2KeyBlob::from(factor);
@@ -205,13 +212,25 @@ pub unsafe extern "C" fn pyria_token_dump(_cd: *mut crypt_device, json: *const c
     "\targon2id:      m={} KiB, t={}, p={}",
     token.argon2.m_cost, token.argon2.t_cost, token.argon2.p_cost
   );
-  match &token.tpm2 {
-    Some(t) => println!("\ttpm2 pcrs:     {:?}", t.pcrs),
-    None => println!("\ttpm2:          none (passphrase only)"),
+  println!("\tfactors:       {}", token.factor());
+  if let Some(t) = &token.tpm2 {
+    println!("\ttpm2 pcrs:     {:?}", t.pcrs);
+  }
+  if let Some(f) = &token.fido2 {
+    println!("\tfido2 rp:      {}", f.rp_id);
+    println!(
+      "\tfido2 needs:   {}",
+      match (f.client_pin, f.user_presence) {
+        (true, true) => "PIN + touch",
+        (true, false) => "PIN",
+        (false, true) => "touch",
+        (false, false) => "nothing",
+      }
+    );
   }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pyria_token_version() -> *const c_char {
-  c"pyria-hybrid 0.1.0".as_ptr()
+  c"pyria-hybrid 0.2.0".as_ptr()
 }

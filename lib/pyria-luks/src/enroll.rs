@@ -1,4 +1,5 @@
-//! Enrollment and token-based unlock against a real LUKS2 header.
+//! Enrollment, listing and removal of pyria keyslots on a real LUKS2
+//! header. Unlocking lives in [crate::unlock].
 
 use std::{io::Read, path::Path, sync::Arc};
 
@@ -9,23 +10,75 @@ use libcryptsetup_rs::{
     vals::{CryptKdf, EncryptionFormat},
   },
 };
-use pyria_crypt::hw::tpm2::Tpm2Crypt;
+use pyria_crypt::hw::{
+  crypto::HwHmac,
+  fido2::{self, Fido2Crypt, Fido2Device},
+  tpm2::Tpm2Crypt,
+};
+use zeroize::Zeroizing;
 
 use crate::{
   recipe::derive_keyslot_key,
-  token::{Argon2Params, PyriaToken, TOKEN_TYPE, Tpm2Factor},
+  token::{Argon2Params, Fido2Factor, PyriaToken, TOKEN_TYPE, Tpm2Factor},
 };
+
+/// A FIDO2 factor to enroll instead of TPM2.
+#[derive(Clone)]
+pub struct Fido2Enroll {
+  /// hidraw path of the security key; `None` picks the only one plugged in
+  pub device: Option<String>,
+  /// the key's client PIN; `None` enrolls touch-only
+  pub pin: Zeroizing<Option<String>>,
+  pub rp_id: String,
+}
+
+impl std::fmt::Debug for Fido2Enroll {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("Fido2Enroll")
+      .field("device", &self.device)
+      .field("pin", &self.pin.as_ref().map(|_| "<redacted>"))
+      .field("rp_id", &self.rp_id)
+      .finish()
+  }
+}
+
+/// Open the security key at `path`, or the only hmac-secret capable one
+/// plugged in.
+pub fn pick_fido2_device(path: Option<&str>) -> anyhow::Result<Fido2Device> {
+  if let Some(path) = path {
+    return Fido2Device::open(path);
+  }
+  let mut found: Vec<Fido2Device> = fido2::devices()
+    .into_iter()
+    .filter(|d| d.supports_hmac_secret())
+    .collect();
+  match found.len() {
+    0 => anyhow::bail!("no FIDO2 security key with hmac-secret support is plugged in"),
+    1 => Ok(found.remove(0)),
+    _ => anyhow::bail!(
+      "several FIDO2 security keys are plugged in ({}); pick one",
+      found
+        .iter()
+        .map(|d| format!("{} {}", d.path(), d.product()))
+        .collect::<Vec<_>>()
+        .join(", ")
+    ),
+  }
+}
 
 /// What to enroll.
 #[derive(Clone, Debug)]
 pub struct EnrollOptions {
-  /// PCRs to bind the TPM2 factor to; `None` enrolls without a TPM, which
-  /// is only useful for testing (it's no stronger than a plain keyslot).
+  /// PCRs to bind the TPM2 factor to; `None` enrolls without a TPM: with
+  /// [EnrollOptions::fido2] set, that's a FIDO2 slot, otherwise it's only
+  /// useful for testing (no stronger than a plain keyslot).
   pub tpm2_pcrs: Option<Vec<u8>>,
   /// If PCR 15 is selected, require it to be all zeroes at unlock (see
   /// [Tpm2Crypt::enroll_expecting]). Needs `tpm2-measure-pcr=yes` on every
   /// volume unlocked before this one.
   pub pcr15_must_be_zero: bool,
+  /// Enroll a FIDO2 factor; needs `tpm2_pcrs: None`.
+  pub fido2: Option<Fido2Enroll>,
   pub argon2: Argon2Params,
   /// Allow argon2 costs below [Argon2Params::MINIMUM] (tests only).
   pub allow_weak_argon2: bool,
@@ -38,13 +91,14 @@ impl Default for EnrollOptions {
       // because it changes with every kernel/initrd (see the report)
       tpm2_pcrs: Some(vec![7, 15]),
       pcr15_must_be_zero: true,
+      fido2: None,
       argon2: Argon2Params::DEFAULT,
       allow_weak_argon2: false,
     }
   }
 }
 
-fn device(data: &Path, header: Option<&Path>) -> anyhow::Result<CryptDevice> {
+pub(crate) fn device(data: &Path, header: Option<&Path>) -> anyhow::Result<CryptDevice> {
   let mut dev = match header {
     Some(h) => CryptInit::init_with_data_device(Either::Right((h, data)))?,
     None => CryptInit::init(data)?,
@@ -65,6 +119,9 @@ fn random(len: usize) -> anyhow::Result<Vec<u8>> {
 /// Add a pyria keyslot + token to an existing LUKS2 volume, authorizing with
 /// an existing passphrase (e.g. the recovery passphrase). Returns
 /// `(keyslot, token)`. The new keyslot is test-opened before returning.
+///
+/// A FIDO2 enrollment asks for two touches: one to create the credential,
+/// one to compute the key.
 pub fn enroll(
   data: &Path,
   header: Option<&Path>,
@@ -82,6 +139,17 @@ pub fn enroll(
     "the pyria passphrase must not be empty"
   );
 
+  anyhow::ensure!(
+    opts.tpm2_pcrs.is_none() || opts.fido2.is_none(),
+    "a pyria keyslot has one hardware factor: TPM2 or FIDO2, not both"
+  );
+  // check the authorizing passphrase before asking the hardware for
+  // anything (a FIDO2 enrollment would otherwise cost two touches first)
+  device(data, header)?
+    .activate_handle()
+    .activate_by_passphrase(None, None, existing_passphrase, CryptActivate::empty())
+    .map_err(|_| anyhow::anyhow!("the existing passphrase opens no keyslot"))?;
+
   let tpm = match &opts.tpm2_pcrs {
     Some(pcrs) => {
       let expected: Vec<(u8, [u8; 32])> = if opts.pcr15_must_be_zero && pcrs.contains(&15) {
@@ -95,6 +163,13 @@ pub fn enroll(
     }
     None => None,
   };
+  let fido = match &opts.fido2 {
+    Some(f) => {
+      let device = pick_fido2_device(f.device.as_deref())?;
+      Some(Fido2Crypt::enroll(device, f.pin.clone(), &f.rp_id)?)
+    }
+    None => None,
+  };
 
   let mut token = PyriaToken {
     type_: TOKEN_TYPE.into(),
@@ -103,10 +178,18 @@ pub fn enroll(
     argon2_salt: random(32)?,
     argon2: opts.argon2,
     tpm2: tpm.as_ref().map(|(_, blob)| Tpm2Factor::from(blob)),
+    fido2: fido.as_ref().map(|(_, cred)| Fido2Factor::from(cred)),
   };
   // placeholder so validate() passes before the slot exists
   token.keyslots = vec!["0".into()];
-  let hw = tpm.map(|(soft, _)| Arc::new(soft) as Arc<dyn pyria_crypt::hw::crypto::HwHmac>);
+  // HwHmac isn't required to be thread-safe and nothing here is threaded;
+  // a libfido2 handle is neither Send nor Sync
+  #[allow(clippy::arc_with_non_send_sync)]
+  let hw: Option<Arc<dyn HwHmac>> = match (tpm, fido) {
+    (Some((soft, _)), None) => Some(Arc::new(soft)),
+    (None, Some((crypt, _))) => Some(Arc::new(crypt)),
+    _ => None,
+  };
   let key = derive_keyslot_key(&token, new_passphrase, hw)?;
 
   let mut dev = device(data, header)?;
@@ -166,61 +249,104 @@ pub fn open_with_token(
     .map_err(|e: LibcryptErr| anyhow::anyhow!("token unlock failed: {e}"))
 }
 
-/// Find the first `pyria-hybrid` token on the device: `(token id, token)`.
-fn find_token(dev: &mut CryptDevice) -> anyhow::Result<(u32, PyriaToken)> {
-  // LUKS2 has at most 32 token slots
+/// A pyria keyslot on a device: its token and the keyslot it opens.
+#[derive(Clone, Debug)]
+pub struct Slot {
+  pub token_id: u32,
+  pub keyslot: u32,
+  pub token: PyriaToken,
+}
+
+/// Every LUKS2 token on a device that claims to be a pyria token.
+#[derive(Debug, Default)]
+pub struct SlotScan {
+  /// valid pyria tokens, by token id
+  pub slots: Vec<Slot>,
+  /// `pyria-hybrid` tokens that don't parse or validate: `(token id, why)`
+  pub invalid: Vec<(u32, String)>,
+  /// every active keyslot, pyria or not
+  pub active_keyslots: Vec<u32>,
+}
+
+impl SlotScan {
+  /// Active keyslots no pyria token points at (plain passphrases,
+  /// systemd-cryptenroll slots, …).
+  pub fn other_keyslots(&self) -> Vec<u32> {
+    self
+      .active_keyslots
+      .iter()
+      .copied()
+      .filter(|k| !self.slots.iter().any(|s| s.keyslot == *k))
+      .collect()
+  }
+}
+
+pub(crate) fn scan_device(dev: &mut CryptDevice) -> SlotScan {
+  use libcryptsetup_rs::consts::vals::KeyslotInfo;
+  let mut scan = SlotScan::default();
+  // LUKS2 has at most 32 keyslots and 32 token slots
   for id in 0..32 {
+    if matches!(
+      dev.keyslot_handle().status(id),
+      Ok(KeyslotInfo::Active | KeyslotInfo::ActiveLast)
+    ) {
+      scan.active_keyslots.push(id);
+    }
     let Ok(json) = dev.token_handle().json_get(id) else {
       continue;
     };
-    if json.get("type").and_then(|t| t.as_str()) == Some(TOKEN_TYPE) {
-      return Ok((id, PyriaToken::from_json(&json)?));
+    if json.get("type").and_then(|t| t.as_str()) != Some(TOKEN_TYPE) {
+      continue;
+    }
+    let parsed = PyriaToken::from_json(&json).and_then(|token| {
+      let keyslot = token.keyslots[0]
+        .parse()
+        .map_err(|e| anyhow::anyhow!("bad keyslot in token: {e}"))?;
+      Ok(Slot {
+        token_id: id,
+        keyslot,
+        token,
+      })
+    });
+    match parsed {
+      Ok(slot) => scan.slots.push(slot),
+      Err(e) => scan.invalid.push((id, format!("{e:#}"))),
     }
   }
-  anyhow::bail!("no {TOKEN_TYPE} token on this device")
+  scan
 }
 
-/// Why [derive_verified_key] failed, so callers can tell "ask again" from
-/// "fall back to the recovery passphrase".
-#[derive(Debug, thiserror::Error)]
-pub enum DeriveError {
-  #[error("the passphrase does not open the pyria keyslot")]
-  WrongPassphrase,
-  #[error("the TPM2 factor is unavailable or its policy is not satisfied: {0}")]
-  Hardware(anyhow::Error),
-  #[error(transparent)]
-  Other(#[from] anyhow::Error),
-}
-
-/// Derive the keyslot key for `data` in-process (no token plugin), and
-/// check it really opens the pyria keyslot before returning it. This is the
-/// path for `systemd-cryptsetup` with `tpm2-measure-pcr=yes`: systemd
-/// disables token plugins whenever it has to measure the volume key, so the
-/// key is handed over as a key file instead.
-pub fn derive_verified_key(
-  data: &Path,
-  header: Option<&Path>,
-  passphrase: &[u8],
-) -> Result<(u32, zeroize::Zeroizing<[u8; crate::recipe::KEY_LEN]>), DeriveError> {
+/// List the pyria keyslots (and every other active keyslot) on a device.
+pub fn scan(data: &Path, header: Option<&Path>) -> anyhow::Result<SlotScan> {
   let mut dev = device(data, header)?;
-  let (_, token) = find_token(&mut dev)?;
-  let keyslot: u32 = token.keyslots[0]
-    .parse()
-    .map_err(|e| anyhow::anyhow!("bad keyslot in token: {e}"))?;
-  let tpm: Option<Arc<dyn pyria_crypt::hw::crypto::HwHmac>> = match &token.tpm2 {
-    Some(factor) => {
-      let blob = pyria_crypt::hw::tpm2::Tpm2KeyBlob::from(factor);
-      Some(Arc::new(
-        Tpm2Crypt::open(&blob).map_err(DeriveError::Hardware)?,
-      ))
-    }
-    None => None,
-  };
-  // with valid inputs, derivation only fails when the TPM refuses the policy
-  let key = derive_keyslot_key(&token, passphrase, tpm).map_err(DeriveError::Hardware)?;
+  Ok(scan_device(&mut dev))
+}
+
+/// Remove a pyria keyslot and its token. Refuses to remove the last active
+/// keyslot, which would make the volume unopenable. Returns the keyslot
+/// that was destroyed.
+pub fn remove(data: &Path, header: Option<&Path>, token_id: u32) -> anyhow::Result<u32> {
+  let mut dev = device(data, header)?;
+  let scan = scan_device(&mut dev);
+  let slot = scan
+    .slots
+    .iter()
+    .find(|s| s.token_id == token_id)
+    .ok_or_else(|| anyhow::anyhow!("token {token_id} is not a valid {TOKEN_TYPE} token"))?;
+  anyhow::ensure!(
+    scan.active_keyslots.iter().any(|k| *k != slot.keyslot),
+    "keyslot {} is the last active keyslot; removing it would lock the volume for good",
+    slot.keyslot
+  );
+  // the token first: libcryptsetup unassigns tokens from a destroyed
+  // keyslot, which would leave a pyria token that no longer validates
   dev
-    .activate_handle()
-    .activate_by_passphrase(None, Some(keyslot), key.as_slice(), CryptActivate::empty())
-    .map_err(|_| DeriveError::WrongPassphrase)?;
-  Ok((keyslot, key))
+    .token_handle()
+    .json_set(libcryptsetup_rs::TokenInput::RemoveToken(token_id))
+    .map_err(|e| anyhow::anyhow!("removing token {token_id}: {e}"))?;
+  dev
+    .keyslot_handle()
+    .destroy(slot.keyslot)
+    .map_err(|e| anyhow::anyhow!("destroying keyslot {}: {e}", slot.keyslot))?;
+  Ok(slot.keyslot)
 }
