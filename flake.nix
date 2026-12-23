@@ -52,6 +52,8 @@
         // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
           # root on LUKS2 unlocked by stock systemd-cryptsetup via the pyria token
           luks-initrd = pkgs.testers.runNixOSTest (import ./nix/tests/luks-initrd.nix { inherit self; });
+          # FIDO2 slots against QEMU's emulated CanoKey (a real CTAP2 authenticator)
+          luks-fido2 = pkgs.testers.runNixOSTest (import ./nix/tests/luks-fido2.nix { inherit self; });
           # pyria-sudo against real run0 + polkit
           sudo = pkgs.testers.runNixOSTest (import ./nix/tests/sudo.nix { inherit self; });
         }
