@@ -500,6 +500,43 @@ impl Tpm2Crypt {
     })
   }
 
+  /// Whether the PCRs satisfy the enrolled policy *right now*, checked
+  /// without using the key: the TPM computes `PolicyPCR` over its current
+  /// PCR values in a throwaway policy session, and the resulting digest is
+  /// compared with the one the key was created under. Lets callers pick a
+  /// usable slot (or skip straight to another factor) before asking anyone
+  /// for a passphrase. Nothing secret crosses the bus, so the session is
+  /// unsalted.
+  pub fn policy_satisfied(&self) -> Result<bool> {
+    let mut ctx = self.lock();
+    let session = ctx
+      .start_auth_session(
+        None,
+        None,
+        None,
+        SessionType::Policy,
+        SymmetricDefinition::Null,
+        HashingAlgorithm::Sha256,
+      )
+      .map_err(|e| hw_err(format!("TPM2 session: {e}")))?
+      .ok_or_else(|| hw_err(String::from("TPM2 returned no session")))?;
+    let digest = apply_policy_pcr(
+      &mut ctx,
+      session,
+      Digest::default(),
+      self.pcr_selection.clone(),
+    )
+    .and_then(|_| {
+      let policy_session = PolicySession::try_from(session)
+        .map_err(|e| hw_err(format!("TPM2 policy session: {e}")))?;
+      ctx
+        .policy_get_digest(policy_session)
+        .map_err(|e| hw_err(format!("TPM2 policy_get_digest: {e}")))
+    });
+    flush_session(&mut ctx, session);
+    Ok(digest?.as_slice() == self.policy_digest.as_slice())
+  }
+
   /// Derive pyria's hardware-backed salt: `HMAC(key, TPM2_SALT_CONSTANT)`.
   /// Only succeeds while the PCRs satisfy the enrolled policy.
   pub fn salt(&self) -> Result<Zeroizing<[u8; 32]>> {

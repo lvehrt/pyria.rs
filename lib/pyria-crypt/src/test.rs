@@ -399,10 +399,18 @@ mod tpm2_hw {
     let (soft, blob) = Tpm2Crypt::enroll_imported(&[16], &[(16, pcr::extend(&current, &step))])?;
     let expected = soft.hmac(z(b"probe"))?;
     let tpm = Tpm2Crypt::open(&blob)?;
+    assert!(
+      !tpm.policy_satisfied()?,
+      "pre-check must see the policy fail"
+    );
     assert!(tpm.hmac(z(b"probe")).is_err(), "policy must not hold yet");
     let mut values = DigestValues::new();
     values.set(HashingAlgorithm::Sha256, Digest::try_from(step.to_vec())?);
     ctx.execute_with_nullauth_session(|ctx| ctx.pcr_extend(PcrHandle::Pcr16, values))?;
+    assert!(
+      tpm.policy_satisfied()?,
+      "pre-check must see the policy hold"
+    );
     assert_eq!(tpm.hmac(z(b"probe"))?, expected);
     Ok(())
   }
